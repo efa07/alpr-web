@@ -1,113 +1,51 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Plate reader</title>
-<style>
-  :root { --bg:#e9edf0; --ink:#17212b; --card:#fff; --blue:#1d4e9e; --line:#9aa8b5; color-scheme: light dark; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#151c23; --ink:#e8eef3; --card:#202a34; --blue:#8ab4f8; --line:#516273; } }
-  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui, sans-serif; }
-  main { max-width:560px; margin:0 auto; padding:40px 20px; }
-  label { display:block; border:2px dashed var(--line); border-radius:12px; padding:28px; text-align:center; background:var(--card); cursor:pointer; }
-  label.over, label:focus-within { border-color:var(--blue); }
-  input { position:absolute; opacity:0; width:1px; }
-  img { display:block; max-width:100%; max-height:320px; margin:20px auto 0; border-radius:8px; }
-  .plate { margin-top:20px; background:#fff; color:#111; border:4px solid #111; border-radius:10px; padding:12px; text-align:center; }
-  .plate strong { display:block; font:700 clamp(2rem, 11vw, 3.5rem)/1.2 "Arial Narrow", system-ui, sans-serif; letter-spacing:.08em; overflow-wrap:anywhere; }
-  button { margin-top:4px; font:inherit; cursor:pointer; }
-</style>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gatewatch · Vehicle activity</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" defer></script>
 </head>
 <body>
-<main>
-  <h1>Plate reader</h1>
-  <p id="cam" role="status"></p>
-  <img src="/live" alt="Live camera view" style="width:100%">
-  <h2>Captured cars</h2>
-  <ul id="log" style="list-style:none;padding:0"></ul>
-  <h2>Read an image file</h2>
-  <label id="drop">Choose a plate image or drop it here
-    <input id="file" type="file" accept="image/*">
-  </label>
-  <img id="preview" alt="Uploaded image" hidden>
-  <p id="status" role="status"></p>
-  <div id="results"></div>
-</main>
-<script>
-const $ = id => document.getElementById(id);
-let latest = 0;
-
-async function read(file) {
-  if (!file) return;
-  const run = ++latest;
-  URL.revokeObjectURL($('preview').src);
-  $('preview').src = URL.createObjectURL(file);
-  $('preview').hidden = false;
-  $('results').replaceChildren();
-  $('status').textContent = 'Reading plate…';
-  const body = new FormData();
-  body.append('file', file);
-  try {
-    const res = await fetch('/api/recognize', { method: 'POST', body });
-    const data = await res.json().catch(() => ({}));
-    if (run !== latest) return;
-    if (!res.ok) throw new Error(data.detail || 'The server failed. Check its terminal for the error.');
-    $('status').textContent = !data.plates.length ? 'No plate text found. Try a sharper or closer image.'
-      : data.full_image ? 'No plate box detected, so the whole image was read. Check the result.' : '';
-    for (const p of data.plates) {
-      const box = document.createElement('div');
-      box.className = 'plate';
-      const text = document.createElement('strong');
-      text.textContent = p.text;
-      const conf = document.createElement('div');
-      conf.textContent = `Confidence ${(p.confidence * 100).toFixed(1)}%`;
-      const copy = document.createElement('button');
-      copy.textContent = 'Copy';
-      copy.onclick = () => navigator.clipboard.writeText(p.text).then(() => copy.textContent = 'Copied');
-      box.append(text, conf, copy);
-      $('results').append(box);
-    }
-  } catch (e) {
-    if (run === latest) $('status').textContent = e.message;
-  }
-}
-
-$('file').onchange = e => { read(e.target.files[0]); e.target.value = ''; };
-for (const type of ['dragover', 'dragleave', 'drop']) {
-  $('drop').addEventListener(type, e => {
-    e.preventDefault();
-    $('drop').classList.toggle('over', type === 'dragover');
-    if (type === 'drop') read(e.dataTransfer.files[0]);
-  });
-}
-
-let shown = '';
-async function poll() {
-  try {
-    const d = await (await fetch('/api/captures')).json();
-    $('cam').textContent = d.online ? 'Camera connected' : 'Camera offline. Check camera.env and the network.';
-    if (d.items[0]?.id !== shown) {
-      shown = d.items[0]?.id;
-      $('log').replaceChildren(...d.items.map(c => {
-        const li = document.createElement('li');
-        const a = document.createElement('a');
-        a.href = `/captures/${c.id}-full.jpg`;
-        a.target = '_blank';
-        const img = document.createElement('img');
-        img.src = `/captures/${c.id}-plate.jpg`;
-        img.alt = 'Open full photo';
-        img.style.cssText = 'height:48px;margin:0';
-        a.append(img);
-        const t = document.createElement('p');
-        t.textContent = `${c.plate}, ${c.time}, ${(c.confidence * 100).toFixed(0)}%`;
-        li.append(a, t);
-        return li;
-      }));
-    }
-  } catch { $('cam').textContent = 'Server not reachable.'; }
-  setTimeout(poll, 1500);
-}
-poll();
-</script>
+<aside class="sidebar">
+  <a class="brand" href="/" aria-label="Gatewatch home"><span class="brand-icon">G<span></span></span>gatewatch<span class="brand-dot">.</span></a>
+  <div class="sidebar-label">WORKSPACE</div>
+  <a class="nav-item active" href="#overview"><span aria-hidden="true">▦</span> Overview</a>
+  <a class="nav-item" href="#activity"><span aria-hidden="true">≡</span> Vehicle activity</a>
+  <button class="nav-item" id="open-reader"><span aria-hidden="true">⊕</span> Read an image</button>
+  <div class="sidebar-bottom"><span class="small-light"></span> Camera-triggered capture<p>Every gate. One place.</p></div>
+</aside>
+<div class="workspace">
+  <header class="topbar"><span>Operations <span class="slash">/</span> <strong>Overview</strong></span><div class="topbar-right"><span id="today"></span><span class="avatar" aria-label="Vehicle operations">VO</span></div></header>
+  <main id="overview">
+    <div class="page-heading"><div><p class="eyebrow">VEHICLE MONITORING</p><h1>A clear view of every gate.</h1><p class="subtitle">Camera status and vehicle arrivals, all in one place.</p></div><span class="live-badge" id="connection-badge"><span class="pulse"></span><span id="connection-text">Connecting</span></span></div>
+    <p id="cam" class="sr-only" role="status"></p>
+    <div id="network-error" class="notice" role="alert" hidden>Connection lost. Displayed data may be out of date. Reconnecting automatically…</div>
+    <section class="metrics" aria-label="Activity summary">
+      <div class="metric"><div class="metric-label">Cameras connected <span aria-hidden="true">◉</span></div><div class="metric-number" id="connected-count">—</div><p id="connected-note">Waiting for camera status</p></div>
+      <div class="metric"><div class="metric-label">Recent captures <span aria-hidden="true">▤</span></div><div class="metric-number" id="capture-count">—</div><p>Latest 100 records across all cameras</p></div>
+      <div class="metric"><div class="metric-label">Entries <span class="entry-text" aria-hidden="true">↙</span></div><div class="metric-number" id="entry-count">—</div><p>In the latest capture records</p></div>
+      <div class="metric"><div class="metric-label">Exits <span class="exit-text" aria-hidden="true">↗</span></div><div class="metric-number" id="exit-count">—</div><p>In the latest capture records</p></div>
+    </section>
+    <section aria-labelledby="camera-heading">
+      <div class="section-heading"><h2 id="camera-heading">Your cameras <span id="camera-total" class="count-badge">0</span></h2><span class="muted small">Select a camera to filter activity</span></div>
+      <div id="camera-status" class="camera-grid"><p class="muted">Loading cameras…</p></div>
+    </section>
+    <div id="rtsp-controls" class="panel" hidden>
+      <h2>Live camera</h2><div id="camera-view"><img id="live-image" alt="Live camera view" draggable="false"><svg id="line-overlay" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"></svg></div>
+      <button id="draw-line" disabled>Draw capture line</button><button id="clear-line" disabled>Remove line</button><p id="line-status" role="status">Loading capture line…</p>
+    </div>
+    <section id="activity" class="activity-panel" aria-labelledby="activity-heading">
+      <div class="activity-header"><div><h2 id="activity-heading">Vehicle activity</h2><p class="muted small">The latest plate reads from your gates.</p></div><span class="updated" id="updated">Waiting for updates</span></div>
+      <div class="toolbar"><div class="tabs" role="group" aria-label="Direction filter"><button class="selected" data-direction="all" aria-pressed="true">All activity</button><button data-direction="entry" aria-pressed="false">Entries</button><button data-direction="exit" aria-pressed="false">Exits</button></div><div class="filters"><label class="sr-only" for="camera-filter">Filter by camera</label><select id="camera-filter"><option value="all">All cameras</option></select><label class="sr-only" for="plate-search">Search plate number</label><input id="plate-search" type="search" inputmode="numeric" placeholder="Search plate number…" autocomplete="off"></div></div>
+      <div class="table-scroll"><table><thead><tr><th>Plate number</th><th>Plate photo</th><th>Camera / location</th><th>Movement</th><th>Captured at</th></tr></thead><tbody id="log"></tbody></table></div>
+      <div id="empty-state" class="empty-state" hidden><span aria-hidden="true">⌁</span><h3 id="empty-title">Waiting for the first vehicle</h3><p id="empty-text">Captures will appear here when a camera detects a plate.</p><button id="reset-filters" hidden>Clear filters</button></div>
+      <div class="table-footer"><span id="result-count">Loading captures…</span><span>Updates automatically</span></div>
+    </section>
+    <p id="event-info" class="footnote" hidden>Event capture is active. Vehicle detection and capture lines are managed in each camera’s settings.</p>
+  </main>
+</div>
+<dialog id="reader-dialog"><div class="dialog-heading"><div><p class="eyebrow">MANUAL CHECK</p><h2>Read a plate image</h2></div><button class="icon-button" id="close-reader" aria-label="Close image reader">×</button></div><p class="muted">Upload a photo to read its plate number.</p><label id="drop">Choose an image or drop it here<input id="file" type="file" accept="image/*" class="sr-only"></label><img id="preview" alt="Uploaded image" hidden><p id="status" role="status"></p><div id="results"></div></dialog>
+<dialog id="photo-dialog"><div class="dialog-heading"><h2 id="photo-title">Plate photo</h2><button class="icon-button" id="close-photo" aria-label="Close plate photo">×</button></div><img id="photo-image" alt="Captured plate"><p id="photo-caption" class="muted"></p></dialog>
 </body>
 </html>

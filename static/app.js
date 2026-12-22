@@ -1,0 +1,288 @@
+
+const $ = id => document.getElementById(id);
+const plateNumber = text => String(text ?? '').replace(/[^0-9]/g, '');
+let latest = 0;
+let captureLine = null, drawing = false, firstPoint = null, savingLine = false;
+
+function renderLine(line) {
+  const svg = $('line-overlay');
+  svg.replaceChildren();
+  if (!line) return;
+  const element = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+  for (const [key, value] of Object.entries({x1:line[0][0], y1:line[0][1], x2:line[1][0], y2:line[1][1], stroke:'#ffda00', 'stroke-width':4, 'vector-effect':'non-scaling-stroke'})) {
+    element.setAttribute(key, value);
+  }
+  svg.append(element);
+}
+
+function stopDrawing() {
+  drawing = false;
+  firstPoint = null;
+  $('camera-view').classList.remove('drawing');
+  $('draw-line').textContent = 'Draw capture line';
+  renderLine(captureLine);
+}
+
+function lineStatus() {
+  $('line-status').textContent = captureLine
+    ? 'Line active: captures when the plate center crosses in either direction.'
+    : 'Automatic capture active. Draw a line to capture only at that position.';
+}
+
+async function saveLine(line) {
+  savingLine = true;
+  $('draw-line').disabled = $('clear-line').disabled = true;
+  $('line-status').textContent = 'Saving capture line…';
+  try {
+    const res = await fetch('/api/capture-line', {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({line})});
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Could not save line.');
+    captureLine = data.line;
+    lineStatus();
+  } catch (e) {
+    $('line-status').textContent = `${e.message} Reload the page to check the saved line.`;
+  } finally {
+    stopDrawing();
+    savingLine = false;
+    $('draw-line').disabled = $('clear-line').disabled = false;
+  }
+}
+
+$('draw-line').onclick = () => {
+  if (drawing) { stopDrawing(); lineStatus(); return; }
+  if (!$('live-image').naturalWidth) {
+    $('line-status').textContent = 'Wait for the live camera image before drawing.';
+    return;
+  }
+  drawing = true;
+  firstPoint = null;
+  $('camera-view').classList.add('drawing');
+  $('draw-line').textContent = 'Cancel drawing';
+  $('line-status').textContent = 'Click or tap the two ends of the capture line on the camera image.';
+};
+$('clear-line').onclick = () => saveLine(null);
+function imagePoint(e) {
+  const rect = $('camera-view').getBoundingClientRect();
+  return [Math.max(0, Math.min(1, (e.clientX-rect.left)/rect.width)), Math.max(0, Math.min(1, (e.clientY-rect.top)/rect.height))];
+}
+$('camera-view').onpointerdown = e => {
+  if (!drawing || savingLine) return;
+  e.preventDefault();
+  const point = imagePoint(e);
+  if (!firstPoint) {
+    firstPoint = point;
+    renderLine([point, point]);
+    $('line-status').textContent = 'Now click or tap the other end of the line.';
+  } else {
+    saveLine([firstPoint, point]);
+  }
+};
+$('camera-view').onpointermove = e => {
+  if (drawing && firstPoint && !savingLine) renderLine([firstPoint, imagePoint(e)]);
+};
+async function loadLine() {
+  try {
+    const res = await fetch('/api/capture-line');
+    if (!res.ok) throw new Error('Could not load capture line. Reload to retry.');
+    captureLine = (await res.json()).line;
+    renderLine(captureLine);
+    lineStatus();
+    $('draw-line').disabled = $('clear-line').disabled = false;
+  } catch (e) { $('line-status').textContent = e.message; }
+}
+
+async function read(file) {
+  if (!file) return;
+  const run = ++latest;
+  URL.revokeObjectURL($('preview').src);
+  $('preview').src = URL.createObjectURL(file);
+  $('preview').hidden = false;
+  $('results').replaceChildren();
+  $('status').textContent = 'Reading plate…';
+  const body = new FormData();
+  body.append('file', file);
+  try {
+    const res = await fetch('/api/recognize', { method: 'POST', body });
+    const data = await res.json().catch(() => ({}));
+    if (run !== latest) return;
+    if (!res.ok) throw new Error(data.detail || 'The server failed. Check its terminal for the error.');
+    const plates = data.plates.map(p => ({ ...p, text: plateNumber(p.text) })).filter(p => p.text);
+    $('status').textContent = !plates.length ? 'No plate numbers found. Try a sharper or closer image.'
+      : data.full_image ? 'No plate box detected, so the whole image was read. Check the result.' : '';
+    for (const p of plates) {
+      const box = document.createElement('div');
+      box.className = 'plate';
+      const text = document.createElement('strong');
+      text.textContent = p.text;
+      const conf = document.createElement('div');
+      conf.textContent = `Confidence ${(p.confidence * 100).toFixed(1)}%`;
+      const copy = document.createElement('button');
+      copy.textContent = 'Copy';
+      copy.onclick = () => navigator.clipboard.writeText(p.text).then(() => copy.textContent = 'Copied');
+      box.append(text, conf, copy);
+      $('results').append(box);
+    }
+  } catch (e) {
+    if (run === latest) $('status').textContent = e.message;
+  }
+}
+
+$('file').onchange = e => { read(e.target.files[0]); e.target.value = ''; };
+for (const type of ['dragover', 'dragleave', 'drop']) {
+  $('drop').addEventListener(type, e => {
+    e.preventDefault();
+    $('drop').classList.toggle('over', type === 'dragover');
+    if (type === 'drop') read(e.dataTransfer.files[0]);
+  });
+}
+
+
+let data = {items:[], cameras:[]};
+let directionFilter = 'all', currentMode = null, selectedCamera = 'all';
+let lastPayload = '', lastCameraPayload = '', stale = false;
+const cameraIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 7h12v10H4zM16 10l5-3v10l-5-3M7 20h6M10 17v3" stroke-linejoin="round"/><circle cx="10" cy="12" r="2.5"/></svg>';
+function element(tag, cls, text) {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+function cameraName(id, fallback) { return data.cameras.find(c => c.id === id)?.name || fallback || 'Previous camera'; }
+function movement(c) { return c.direction || data.cameras.find(cam => cam.id === c.camera_id)?.direction || ''; }
+function selectCamera(id) {
+  selectedCamera = id;
+  $('camera-filter').value = id;
+  document.querySelectorAll('.camera-card').forEach(card => {
+    const selected = card.dataset.cameraId === id;
+    card.classList.toggle('selected', selected);
+    card.setAttribute('aria-pressed', String(selected));
+  });
+  renderActivity();
+}
+function renderCameras() {
+  const fingerprint = JSON.stringify([data.cameras, data.items.map(c => [c.id,c.camera_id]), stale]);
+  if (fingerprint === lastCameraPayload) return;
+  lastCameraPayload = fingerprint;
+  const focusId = document.activeElement?.dataset.cameraId;
+  $('camera-total').textContent = data.cameras.length;
+  $('camera-status').replaceChildren(...data.cameras.map(c => {
+    const card = element('button','camera-card');
+    card.dataset.cameraId = c.id;
+    card.classList.toggle('selected', selectedCamera === c.id);
+    card.setAttribute('aria-pressed', String(selectedCamera === c.id));
+    card.setAttribute('aria-label', `${c.name}, ${stale ? 'status unknown' : c.online ? 'connected' : 'offline'}. Filter captures`);
+    const top = element('div','camera-top');
+    const icon = element('span','camera-icon'); icon.innerHTML = cameraIcon;
+    const title = element('div'); title.append(element('div','camera-name',c.name),element('div','camera-ip',c.host || 'Camera'));
+    top.append(icon,title,element('span',`camera-state${stale ? ' stale' : c.online ? '' : ' offline'}`,stale ? 'Unknown' : c.online ? 'Online' : 'Offline'));
+    const bottom = element('div','camera-bottom');
+    bottom.append(element('span',c.direction === 'exit' ? 'exit-text' : 'entry-text',c.direction === 'exit' ? '↗ Exit' : c.direction === 'entry' ? '↙ Entrance' : 'Camera'));
+    const count = data.items.filter(item => item.camera_id === c.id).length;
+    bottom.append(element('span','',`${count} recent capture${count === 1 ? '' : 's'}`));
+    card.append(top,bottom);
+    if (!c.online && !stale) card.append(element('p','camera-message',c.message));
+    card.onclick = () => selectCamera(selectedCamera === c.id ? 'all' : c.id);
+    return card;
+  }));
+  if (!data.cameras.length) $('camera-status').append(element('p','muted',currentMode === 'rtsp' ? 'Live-video mode is active.' : 'No cameras configured.'));
+  const options = [element('option','','All cameras')]; options[0].value = 'all';
+  const cams = new Map(data.cameras.map(c => [c.id,c.name]));
+  for (const row of data.items) if (row.camera_id && !cams.has(row.camera_id)) cams.set(row.camera_id,row.camera_name || row.camera_id);
+  for (const [id,name] of cams) { const opt = element('option','',name); opt.value = id; options.push(opt); }
+  $('camera-filter').replaceChildren(...options);
+  if (selectedCamera !== 'all' && !cams.has(selectedCamera)) selectedCamera = 'all';
+  $('camera-filter').value = selectedCamera;
+  if (focusId) [...document.querySelectorAll('.camera-card')].find(c => c.dataset.cameraId === focusId)?.focus({preventScroll:true});
+}
+function openPhoto(c, filename) {
+  $('photo-title').textContent = plateNumber(c.plate) || 'Unreadable plate';
+  $('photo-image').src = `/captures/${encodeURIComponent(filename)}`;
+  $('photo-caption').textContent = `${cameraName(c.camera_id,c.camera_name)} · ${c.time}`;
+  $('photo-dialog').showModal();
+}
+function renderActivity() {
+  const query = $('plate-search').value.trim();
+  const items = data.items.filter(c => (selectedCamera === 'all' || c.camera_id === selectedCamera)
+    && (directionFilter === 'all' || movement(c) === directionFilter)
+    && (!query || plateNumber(c.plate).includes(query)));
+  $('log').replaceChildren(...items.map(c => {
+    const row = element('tr');
+    const digits = plateNumber(c.plate);
+    const plate = element('td'); plate.append(element('span',`plate-number${digits ? '' : ' unreadable'}`,digits || 'Unreadable'));
+    const photo = element('td');
+    const filename = c.trigger === 'event' ? c.image_file : `${c.id}-plate.jpg`;
+    if (filename) {
+      const button = element('button','photo-button');
+      button.setAttribute('aria-label', `View photo of plate ${digits || 'unreadable'}`);
+      const img = element('img'); img.src = `/captures/${encodeURIComponent(filename)}`; img.alt = `Plate ${digits || 'unreadable'}`; img.loading = 'lazy';
+      img.onerror = () => { button.replaceWith(element('span','photo-missing','Photo unavailable')); };
+      button.append(img); button.onclick = () => openPhoto(c,c.trigger === 'event' ? filename : `${c.id}-full.jpg`); photo.append(button);
+    } else photo.append(element('span','photo-missing','Photo pending or unavailable'));
+    const location = element('td'); location.append(element('div','location-name',cameraName(c.camera_id,c.camera_name)),element('div','location-sub',c.lane ? `Lane ${c.lane}` : c.recognition === 'camera' ? 'Camera reading' : 'Plate reader'));
+    const dir = movement(c), move = element('td'); move.append(element('span',`movement ${['entry','exit'].includes(dir) ? dir : ''}`,dir === 'entry' ? '↙ Entry' : dir === 'exit' ? '↗ Exit' : '—'));
+    const time = element('td'); const match = String(c.time).match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(.*)$/);
+    time.append(element('div','capture-time',match ? match[2] : c.time));
+    if (match) time.append(element('div','capture-date',`${match[1]}${match[3]}`));
+    row.append(plate,photo,location,move,time); return row;
+  }));
+  const filtered = selectedCamera !== 'all' || directionFilter !== 'all' || !!query;
+  $('empty-state').hidden = !!items.length;
+  $('empty-title').textContent = filtered ? 'No matching captures' : 'Waiting for the first vehicle';
+  $('empty-text').textContent = filtered ? 'Try another camera, direction, or plate number.' : 'Captures will appear here when a camera detects a plate.';
+  $('reset-filters').hidden = !filtered;
+  $('result-count').textContent = `Showing ${items.length} of ${data.items.length} recent captures`;
+}
+$('camera-filter').onchange = e => selectCamera(e.target.value);
+$('plate-search').oninput = renderActivity;
+function selectDirection(direction) {
+  directionFilter = direction;
+  document.querySelectorAll('[data-direction]').forEach(button => {
+    const selected = button.dataset.direction === direction;
+    button.classList.toggle('selected',selected); button.setAttribute('aria-pressed',String(selected));
+  });
+  renderActivity();
+}
+document.querySelectorAll('[data-direction]').forEach(button => button.onclick = () => selectDirection(button.dataset.direction));
+$('reset-filters').onclick = () => { $('plate-search').value = ''; selectCamera('all'); selectDirection('all'); };
+$('open-reader').onclick = () => $('reader-dialog').showModal();
+$('close-reader').onclick = () => $('reader-dialog').close();
+$('close-photo').onclick = () => $('photo-dialog').close();
+$('photo-dialog').addEventListener('close', () => $('photo-image').removeAttribute('src'));
+$('today').textContent = new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'numeric'}).format(new Date());
+async function poll() {
+  try {
+    const response = await fetch('/api/captures', {signal:AbortSignal.timeout(10000)});
+    if (!response.ok) throw new Error('Capture request failed');
+    const next = await response.json();
+    if (!Array.isArray(next.items) || !Array.isArray(next.cameras)) throw new Error('Invalid response');
+    data = next; stale = false;
+    $('network-error').hidden = true;
+    if (currentMode !== data.mode) {
+      currentMode = data.mode;
+      $('rtsp-controls').hidden = data.mode === 'events'; $('event-info').hidden = data.mode !== 'events';
+      if (data.mode === 'rtsp') { $('live-image').src = '/live'; loadLine(); } else $('live-image').removeAttribute('src');
+    }
+    const connected = data.cameras.filter(c => c.online).length;
+    const allConnected = data.cameras.length > 0 && connected === data.cameras.length;
+    $('connection-text').textContent = allConnected ? 'System connected' : connected ? 'Some cameras offline' : 'Cameras offline';
+    $('connection-badge').classList.toggle('offline',!allConnected);
+    $('cam').textContent = `${connected} of ${data.cameras.length} cameras connected`;
+    $('connected-count').replaceChildren(document.createTextNode(String(connected)),element('small','',` / ${data.cameras.length}`));
+    $('connected-note').textContent = allConnected ? 'All gates are listening for vehicles' : `${data.cameras.length-connected} camera${data.cameras.length-connected === 1 ? '' : 's'} not connected`;
+    $('capture-count').textContent = data.items.length;
+    $('entry-count').textContent = data.items.filter(c => movement(c) === 'entry').length;
+    $('exit-count').textContent = data.items.filter(c => movement(c) === 'exit').length;
+    renderCameras();
+    const fingerprint = JSON.stringify([data.items,data.cameras.map(c => [c.id,c.name,c.direction])]);
+    if (fingerprint !== lastPayload) { lastPayload = fingerprint; renderActivity(); }
+    $('updated').textContent = `Updated ${new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}`;
+  } catch {
+    stale = true; $('network-error').hidden = false;
+    $('connection-text').textContent = 'Connection lost'; $('connection-badge').classList.add('offline');
+    $('cam').textContent = 'Server not reachable. Retrying.';
+    $('connected-count').textContent = '—'; $('connected-note').textContent = 'Camera status is unavailable';
+    renderCameras();
+  }
+  setTimeout(poll,2000);
+}
+poll();

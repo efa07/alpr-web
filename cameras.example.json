@@ -1,0 +1,8 @@
+[
+  {"id":"entry-1","name":"Entry 1","url":"http://192.168.18.15/cgi-bin/eventManager.cgi?action=attach&codes=[All]","user":"admin","password_env":"CAM_1_PASS"},
+  {"id":"exit-1","name":"Exit 1","url":"http://CAMERA_2_IP/cgi-bin/eventManager.cgi?action=attach&codes=[All]","user":"admin","password_env":"CAM_2_PASS"},
+  {"id":"entry-2","name":"Entry 2","url":"http://CAMERA_3_IP/cgi-bin/eventManager.cgi?action=attach&codes=[All]","user":"admin","password_env":"CAM_3_PASS"},
+  {"id":"exit-2","name":"Exit 2","url":"http://CAMERA_4_IP/cgi-bin/eventManager.cgi?action=attach&codes=[All]","user":"admin","password_env":"CAM_4_PASS"},
+  {"id":"entry-3","name":"Entry 3","url":"http://CAMERA_5_IP/cgi-bin/eventManager.cgi?action=attach&codes=[All]","user":"admin","password_env":"CAM_5_PASS"},
+  {"id":"exit-3","name":"Exit 3","url":"http://CAMERA_6_IP/cgi-bin/eventManager.cgi?action=attach&codes=[All]","user":"admin","password_env":"CAM_6_PASS"}
+]

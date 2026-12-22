@@ -1,0 +1,50 @@
+[
+  {
+    "id": "camera-1",
+    "name": "East Entrance 1",
+    "url": "http://192.168.18.15/cgi-bin/eventManager.cgi?action=attach&codes=[All]",
+    "user": "admin",
+    "password_env": "CAM_PASS",
+    "direction": "entry"
+  },
+  {
+    "id": "camera-2",
+    "name": "West Entrance 2",
+    "url": "http://192.168.18.20/cgi-bin/eventManager.cgi?action=attach&codes=[All]",
+    "user": "admin",
+    "password_env": "CAM_PASS",
+    "direction": "entry"
+  },
+  {
+    "id": "camera-3",
+    "name": "East Exit 1",
+    "url": "http://192.168.18.16/cgi-bin/eventManager.cgi?action=attach&codes=[All]",
+    "user": "admin",
+    "password_env": "CAM_PASS",
+    "direction": "exit"
+  },
+  {
+    "id": "camera-4",
+    "name": "West Entrance 1",
+    "url": "http://192.168.18.21/cgi-bin/eventManager.cgi?action=attach&codes=[All]",
+    "user": "admin",
+    "password_env": "CAM_PASS",
+    "direction": "entry"
+  },
+  {
+    "id": "camera-5",
+    "name": "West Exit 1",
+    "url": "http://192.168.18.22/cgi-bin/eventManager.cgi?action=attach&codes=[All]",
+    "user": "admin",
+    "password_env": "CAM_PASS",
+    "direction": "exit"
+  },
+  {
+    "id": "camera-6",
+    "name": "East Exit 2",
+    "url": "http://192.168.18.23/cgi-bin/eventManager.cgi?action=attach&codes=[All]",
+    "user": "admin",
+    "password_env": "CAM_PASS",
+    "direction": "exit"
+  }
+]

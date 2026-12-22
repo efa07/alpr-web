@@ -3,3 +3,5 @@ fastapi==0.168.4
 uvicorn[standard]==0.58.0
 python-multipart==0.0.37
 opencv-python-headless
+requests>=2.31.0
+Pillow>=10.2.0
