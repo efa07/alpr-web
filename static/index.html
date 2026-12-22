@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plate reader</title>
+<style>
+  :root { --bg:#e9edf0; --ink:#17212b; --card:#fff; --blue:#1d4e9e; --line:#9aa8b5; color-scheme: light dark; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#151c23; --ink:#e8eef3; --card:#202a34; --blue:#8ab4f8; --line:#516273; } }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui, sans-serif; }
+  main { max-width:560px; margin:0 auto; padding:40px 20px; }
+  label { display:block; border:2px dashed var(--line); border-radius:12px; padding:28px; text-align:center; background:var(--card); cursor:pointer; }
+  label.over, label:focus-within { border-color:var(--blue); }
+  input { position:absolute; opacity:0; width:1px; }
+  img { display:block; max-width:100%; max-height:320px; margin:20px auto 0; border-radius:8px; }
+  .plate { margin-top:20px; background:#fff; color:#111; border:4px solid #111; border-radius:10px; padding:12px; text-align:center; }
+  .plate strong { display:block; font:700 clamp(2rem, 11vw, 3.5rem)/1.2 "Arial Narrow", system-ui, sans-serif; letter-spacing:.08em; overflow-wrap:anywhere; }
+  button { margin-top:4px; font:inherit; cursor:pointer; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Plate reader</h1>
+  <p id="cam" role="status"></p>
+  <img src="/live" alt="Live camera view" style="width:100%">
+  <h2>Captured cars</h2>
+  <ul id="log" style="list-style:none;padding:0"></ul>
+  <h2>Read an image file</h2>
+  <label id="drop">Choose a plate image or drop it here
+    <input id="file" type="file" accept="image/*">
+  </label>
+  <img id="preview" alt="Uploaded image" hidden>
+  <p id="status" role="status"></p>
+  <div id="results"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let latest = 0;
+
+async function read(file) {
+  if (!file) return;
+  const run = ++latest;
+  URL.revokeObjectURL($('preview').src);
+  $('preview').src = URL.createObjectURL(file);
+  $('preview').hidden = false;
+  $('results').replaceChildren();
+  $('status').textContent = 'Reading plate…';
+  const body = new FormData();
+  body.append('file', file);
+  try {
+    const res = await fetch('/api/recognize', { method: 'POST', body });
+    const data = await res.json().catch(() => ({}));
+    if (run !== latest) return;
+    if (!res.ok) throw new Error(data.detail || 'The server failed. Check its terminal for the error.');
+    $('status').textContent = !data.plates.length ? 'No plate text found. Try a sharper or closer image.'
+      : data.full_image ? 'No plate box detected, so the whole image was read. Check the result.' : '';
+    for (const p of data.plates) {
+      const box = document.createElement('div');
+      box.className = 'plate';
+      const text = document.createElement('strong');
+      text.textContent = p.text;
+      const conf = document.createElement('div');
+      conf.textContent = `Confidence ${(p.confidence * 100).toFixed(1)}%`;
+      const copy = document.createElement('button');
+      copy.textContent = 'Copy';
+      copy.onclick = () => navigator.clipboard.writeText(p.text).then(() => copy.textContent = 'Copied');
+      box.append(text, conf, copy);
+      $('results').append(box);
+    }
+  } catch (e) {
+    if (run === latest) $('status').textContent = e.message;
+  }
+}
+
+$('file').onchange = e => { read(e.target.files[0]); e.target.value = ''; };
+for (const type of ['dragover', 'dragleave', 'drop']) {
+  $('drop').addEventListener(type, e => {
+    e.preventDefault();
+    $('drop').classList.toggle('over', type === 'dragover');
+    if (type === 'drop') read(e.dataTransfer.files[0]);
+  });
+}
+
+let shown = '';
+async function poll() {
+  try {
+    const d = await (await fetch('/api/captures')).json();
+    $('cam').textContent = d.online ? 'Camera connected' : 'Camera offline. Check camera.env and the network.';
+    if (d.items[0]?.id !== shown) {
+      shown = d.items[0]?.id;
+      $('log').replaceChildren(...d.items.map(c => {
+        const li = document.createElement('li');
+        const a = document.createElement('a');
+        a.href = `/captures/${c.id}-full.jpg`;
+        a.target = '_blank';
+        const img = document.createElement('img');
+        img.src = `/captures/${c.id}-plate.jpg`;
+        img.alt = 'Open full photo';
+        img.style.cssText = 'height:48px;margin:0';
+        a.append(img);
+        const t = document.createElement('p');
+        t.textContent = `${c.plate}, ${c.time}, ${(c.confidence * 100).toFixed(0)}%`;
+        li.append(a, t);
+        return li;
+      }));
+    }
+  } catch { $('cam').textContent = 'Server not reachable.'; }
+  setTimeout(poll, 1500);
+}
+poll();
+</script>
+</body>
+</html>
