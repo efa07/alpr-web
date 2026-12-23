@@ -62,6 +62,15 @@ class MultiFrameConsensus:
         best=max(results,key=lambda r:r.quality.get('quality_score',0))
         fused=self.pipeline.fusion.fuse(observations,best.quality)
         fused.processing_time_ms=(time.perf_counter()-start)*1000
+        registration = [r for r in results if r.registration_crop_read]
+        if registration and len({r.registration_crop_read['text'] for r in registration}) == 1:
+            best_registration = max(registration, key=lambda r: r.preprocessing['segmentation_confidence'])
+            fused.registration_crop_read = best_registration.registration_crop_read
+            fused.preprocessing = best_registration.preprocessing
+            if not fused.normalized_text:
+                fused.status = 'NEEDS_REVIEW'
+        elif best.preprocessing:
+            fused.preprocessing = best.preprocessing
         fused.errors=list(dict.fromkeys(e for r in results for e in r.errors))
         fused.budget_exceeded=fused.processing_time_ms>self.pipeline.config.max_processing_time_ms
         return fused

@@ -1,0 +1,52 @@
+{
+  "samples": {
+    "images": 4,
+    "labeled_images": 4,
+    "preprocessing_runs": 40,
+    "mean_ms": 17.351651895296527,
+    "p95_ms": 21.639015787513923,
+    "peak_process_rss_mib_including_paddle": 435.05078125,
+    "plate_boundaries_found": 4,
+    "serial_crops_returned": 4,
+    "fallbacks": 0,
+    "ocr_metrics": {
+      "original_ocr": {
+        "exact": 0,
+        "cer": 0.9130434782608695
+      },
+      "rectified_ocr": {
+        "exact": 1,
+        "cer": 0.17391304347826086
+      },
+      "serial_ocr": {
+        "exact": 4,
+        "cer": 0.0
+      }
+    }
+  },
+  "holdout": {
+    "images": 8,
+    "labeled_images": 6,
+    "preprocessing_runs": 80,
+    "mean_ms": 22.719272449830896,
+    "p95_ms": 30.92658350069541,
+    "peak_process_rss_mib_including_paddle": 437.77734375,
+    "plate_boundaries_found": 8,
+    "serial_crops_returned": 8,
+    "fallbacks": 0,
+    "ocr_metrics": {
+      "original_ocr": {
+        "exact": 0,
+        "cer": 0.3888888888888889
+      },
+      "rectified_ocr": {
+        "exact": 1,
+        "cer": 0.19444444444444445
+      },
+      "serial_ocr": {
+        "exact": 6,
+        "cer": 0.0
+      }
+    }
+  }
+}

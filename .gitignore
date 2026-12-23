@@ -14,3 +14,5 @@ captures/recognition/
 captures/feedback/
 
 models/ethiopian-characters/inference.json
+
+/captures-data/

@@ -1,4 +1,4 @@
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 import json
 import os
 from pathlib import Path
@@ -17,6 +17,8 @@ class Config:
     padding: float = .08
     clahe_clip: float = 2.
     primary_model: str = 'fastplate'
+    preprocessing_enabled: bool = True
+    preprocessing_options: dict = field(default_factory=dict)
     secondary_enabled: bool = True
     ethiopian_characters_enabled: bool = False
     amharic_enabled: bool = False
@@ -35,6 +37,11 @@ class Config:
     max_tracks: int = 32
 
     def __post_init__(self):
+        if not isinstance(self.preprocessing_options, dict):
+            raise ValueError('preprocessing_options must be an object')
+        if self.preprocessing_options:
+            from .preprocessing import PreprocessingConfig
+            PreprocessingConfig(**self.preprocessing_options)
         if self.mode not in ('fast', 'balanced', 'accuracy'):
             raise ValueError('mode must be fast, balanced or accuracy')
         for key, low, high in [('inference_threads',1,2),('max_queue_size',1,100),

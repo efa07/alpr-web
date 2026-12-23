@@ -11,6 +11,7 @@
   <a class="brand" href="/" aria-label="Gatewatch home"><span class="brand-icon">G<span></span></span>gatewatch<span class="brand-dot">.</span></a>
   <div class="sidebar-label">WORKSPACE</div>
   <a class="nav-item active" href="#overview"><span aria-hidden="true">▦</span> Overview</a>
+  <a class="nav-item" href="#visits">Vehicle visits</a>
   <a class="nav-item" href="#activity"><span aria-hidden="true">≡</span> Vehicle activity</a>
   <button class="nav-item" id="open-reader"><span aria-hidden="true">⊕</span> Read an image</button>
   <div class="sidebar-bottom"><span class="small-light"></span> Camera-triggered capture<p>Every gate. One place.</p></div>
@@ -42,10 +43,18 @@
       <div id="empty-state" class="empty-state" hidden><span aria-hidden="true">⌁</span><h3 id="empty-title">Waiting for the first vehicle</h3><p id="empty-text">Captures will appear here when a camera detects a plate.</p><button id="reset-filters" hidden>Clear filters</button></div>
       <div class="table-footer"><span id="result-count">Loading captures…</span><span>Updates automatically</span></div>
     </section>
+    <section id="visits" class="activity-panel" aria-labelledby="visits-heading" hidden>
+      <div class="activity-header"><div><h2 id="visits-heading">Vehicle visits</h2><p id="visit-summary" class="muted small" role="status">Loading vehicle visits…</p></div></div>
+      <div class="table-scroll"><table><thead><tr><th>Plate number</th><th>Entry camera and time</th><th>Exit camera and time</th><th>Stay</th></tr></thead><tbody id="visit-log"></tbody></table></div>
+      <div class="table-footer"><span id="visit-count"></span></div>
+      <div class="activity-header"><div><h2>Unmatched exits</h2><p class="muted small">Exit reads with no open visit for that plate.</p></div></div>
+      <div class="table-scroll"><table><thead><tr><th>Exit plate read</th><th>Exit camera and time</th></tr></thead><tbody id="unmatched-log"></tbody></table></div>
+      <div class="table-footer"><span id="unmatched-count"></span></div>
+    </section>
     <p id="event-info" class="footnote" hidden>Event capture is active. Vehicle detection and capture lines are managed in each camera’s settings.</p>
   </main>
 </div>
 <dialog id="reader-dialog"><div class="dialog-heading"><div><p class="eyebrow">MANUAL CHECK</p><h2>Read a plate image</h2></div><button class="icon-button" id="close-reader" aria-label="Close image reader">×</button></div><p class="muted">Upload a photo to read its plate number.</p><label id="drop">Choose an image or drop it here<input id="file" type="file" accept="image/*" class="sr-only"></label><img id="preview" alt="Uploaded image" hidden><p id="status" role="status"></p><div id="results"></div></dialog>
-<dialog id="photo-dialog"><div class="dialog-heading"><h2 id="photo-title">Plate photo</h2><button class="icon-button" id="close-photo" aria-label="Close plate photo">×</button></div><img id="photo-image" alt="Captured plate"><p id="photo-caption" class="muted"></p><div><button id="photo-original">Original plate crop</button><button id="photo-enhanced">Enhanced preview</button></div><p class="muted small">Enhancement can change character details. Verify against the original crop.</p></dialog>
+<dialog id="photo-dialog"><div class="dialog-heading"><h2 id="photo-title">Plate photo</h2><button class="icon-button" id="close-photo" aria-label="Close plate photo">×</button></div><img id="photo-image" alt="Captured plate"><p id="photo-caption" class="muted"></p><div><button id="photo-original">Original plate crop</button><button id="photo-enhanced">Enhanced preview</button><button id="photo-rectified">Rectified plate</button><button id="photo-serial">Serial crop</button></div><p class="muted small">Enhancement can change character details. Verify against the original crop.</p></dialog>
 </body>
 </html>

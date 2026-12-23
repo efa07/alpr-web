@@ -4,6 +4,8 @@
 
 # Plate reader
 
+See [plate preprocessing](docs/anpr-preprocessing.md) for serial extraction, tuning and measured OCR comparisons.
+
 Needs Linux (x86_64), Python 3.11 to 3.13, and internet for setup and first start.
 
 ## Set up (once)
@@ -16,6 +18,14 @@ Needs Linux (x86_64), Python 3.11 to 3.13, and internet for setup and first star
     ./run.sh
 
 Open http://localhost:8000. Stop with Ctrl+C. The first uploaded-image read downloads OCR models if they are not already cached.
+
+## Vehicle visits
+
+In Dahua event mode, open **Vehicle visits** on the dashboard. An entry camera read creates an open visit. An exit read with the same full plate closes the visit and shows its stay duration. Exit reads without a matching open visit appear separately. Use the plate crop buttons to compare the entry and exit images when available.
+
+The log uses the camera-reported plate, including letters, with case and whitespace normalized. It starts with new events after deployment and saves to `captures-data/visits.sqlite3`, outside the image directory served by the app. Existing records stay in the capture log. Matching also works when the local OCR upgrade is disabled.
+
+The counts measure agreement between camera reads. Unmatched exits can also result from missing entry events or vehicles that were already inside when tracking began. Use the source crops to verify suspected OCR errors.
 
 ## Problems
 - "Permission denied": run `bash setup.sh`, then `bash run.sh`.

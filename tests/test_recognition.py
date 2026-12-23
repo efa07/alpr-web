@@ -125,6 +125,39 @@ class PipelineTests(unittest.TestCase):
             self.assertIn('fastplate',manager.status()['unavailable'])
 
 
+class RegistrationCropTests(unittest.TestCase):
+    def test_keeps_tall_registration_and_excludes_small_markings(self):
+        from anpr.recognition.imaging import registration_crop
+        image = np.full((58, 230, 3), 230, np.uint8)
+        for text, origin, scale, thickness in (
+            ('2', (7, 31), .6, 1), ('10591', (62, 46), 1.6, 3),
+            ('O', (205, 26), .6, 1), ('R', (205, 48), .6, 1)
+        ):
+            cv2.putText(image, text, origin, cv2.FONT_HERSHEY_SIMPLEX, scale, (15,)*3, thickness)
+        crop, count = registration_crop(image)
+        self.assertEqual(count, 5)
+        self.assertLess(crop.shape[1], 170)
+        self.assertIsNone(registration_crop(np.full_like(image, 230)))
+
+    def test_registration_read_is_separate_from_full_plate(self):
+        pipeline = RecognitionPipeline(Config(max_variants=1))
+        from unittest.mock import Mock
+        pipeline.primary = Mock()
+        pipeline.primary.recognize.return_value = OCRResult('fastplateocr', '6105919')
+        pipeline.secondary = Mock()
+        pipeline.secondary.recognize.side_effect = [
+            OCRResult('paddleocr', '10591', .99), OCRResult('paddleocr', '6105919', .85)
+        ]
+        from anpr.preprocessing import PreprocessingResult
+        gray = cv2.cvtColor(plate(), cv2.COLOR_BGR2GRAY)
+        processed = PreprocessingResult(plate(), serial_crop=gray, ocr_ready_image=gray, glyph_count=5)
+        with patch.object(pipeline.preprocessor, 'process', return_value=processed), \
+                patch('anpr.recognition.pipeline.text_lines', side_effect=lambda image: [image]):
+            result = pipeline.recognize(plate())
+        self.assertEqual(result.registration_crop_read['text'], '10591')
+        self.assertEqual(result.normalized_text, '6105919')
+
+
 class ConsensusTests(unittest.TestCase):
     def test_camera_vehicle_and_frame_isolation(self):
         selector=FrameSelector(Config(max_tracks=2))

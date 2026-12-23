@@ -1,5 +1,7 @@
 """Dahua HTTP event capture, adapted from ANPR-Testing (no RTSP required)."""
 import json
+import logging
+import sqlite3
 import os
 import re
 import threading
@@ -13,8 +15,25 @@ from urllib.parse import urlparse
 import requests
 from requests.auth import HTTPDigestAuth
 from plate_image import extract_plate_image
+from visits import VisitStore
 
 EVENT_DIR = Path('captures/events')
+log = logging.getLogger(__name__)
+
+
+def visit_store():
+    # Keep SQLite outside the directory exposed through /captures.
+    captures_dir = EVENT_DIR.parent
+    private_dir = captures_dir.with_name(captures_dir.name + '-data')
+    return VisitStore(private_dir / 'visits.sqlite3')
+
+
+def record_visit(row):
+    try:
+        visit_store().record(row)
+    except (OSError, ValueError, sqlite3.Error):
+        log.exception('Could not update visit database for capture %s', row['id'])
+
 
 def now_gmt3():
     return datetime.now(timezone(timedelta(hours=3)))
@@ -343,7 +362,7 @@ class AnprListener(threading.Thread):
         capture, merged = self.store.add_plate(
             plate=plate,
             lane=parsed["lane"],
-            captured_at=now_iso(),
+            captured_at=parsed["captured_at"],
             direction=direction,
             dedupe_seconds=self.dedupe_seconds,
         )
@@ -425,10 +444,17 @@ class CaptureStore:
         previous = self.recent.get(plate)
         if previous and now - previous[0] < dedupe_seconds:
             row = previous[1]
-            if lane and not row['lane']:
-                row['lane'], row['direction'] = lane, direction
-                self.persist(row)
-            return dict(row), True
+            known = ('entry', 'exit')
+            opposite = direction in known and row['direction'] in known and direction != row['direction']
+            if not opposite:
+                if lane and not row['lane']:
+                    row['lane'] = lane
+                    self.persist(row)
+                if direction in known and row['direction'] not in known:
+                    row['direction'] = direction
+                    self.persist(row)
+                record_visit(row)
+                return dict(row), True
         row = {'id': 'event-' + uuid.uuid4().hex,
                'plate': ''.join(c for c in plate if c in '0123456789'),
                'plate_identity': plate, 'raw_camera_text': plate,
@@ -436,13 +462,15 @@ class CaptureStore:
                'time': captured_at, 'lane': lane or '', 'direction': direction,
                'confidence': None, 'recognition': 'camera', 'trigger': 'event',
                'image_file': ''}
+        self.persist(row)
+        record_visit(row)
         self.recent[plate] = (now, row)
+        self.waiting.pop(plate, None)
         image = self.pending.pop(plate, None)
         if image:
             self.save_image(row, image[1])
         else:
             self.waiting[plate] = (now, row)
-            self.persist(row)
         return dict(row), False
 
     def attach_snapshot(self, binary):

@@ -22,6 +22,8 @@ class RecognitionResult:
     raw_text: str = ''
     normalized_text: str = ''
     registration_number: str | None = None
+    registration_crop_read: dict | None = None
+    preprocessing: dict | None = None
     region_code: str | None = None
     region_name: str | None = None
     vehicle_category: str | None = None

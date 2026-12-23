@@ -1,5 +1,6 @@
 import time
 import os
+import sqlite3
 import threading
 from contextlib import asynccontextmanager
 from statistics import mean
@@ -85,6 +86,28 @@ def captures():
     statuses = [listener.status for listener in listeners]
     return {"mode": MODE, "online": any(c['online'] for c in statuses) if MODE == 'events' else camera.state['online'],
             "cameras": statuses, "items": items[:100]}
+
+
+@app.get("/api/visits")
+def vehicle_visits():
+    try:
+        overview = dahua_events.visit_store().overview()
+    except (OSError, sqlite3.Error) as exc:
+        raise HTTPException(503, "Vehicle visit database unavailable.") from exc
+    for visit in overview['visits']:
+        for gate in ('entry', 'exit'):
+            visit[gate + '_photo'] = visit_photo(visit[gate + '_capture_id'])
+    for exit_read in overview['recent_unmatched']:
+        exit_read['photo'] = visit_photo(exit_read['capture_id'])
+    return overview
+
+
+def visit_photo(capture_id):
+    if capture_id:
+        filename = f'{capture_id}-plate.jpg'
+        if (dahua_events.EVENT_DIR.parent / filename).is_file():
+            return filename
+    return None
 
 
 @app.get("/live")
@@ -190,8 +213,9 @@ def recognize_upgraded(frame, cropped=None):
             future.cancel()
             raise HTTPException(504, 'OCR queue wait exceeded')
         details.append(result)
-        if result['normalized_text']:
-            plates.append({'text': result['normalized_text'], 'confidence': result['overall_confidence'],
+        registration = result.get('registration_crop_read')
+        if result['normalized_text'] or registration:
+            plates.append({'text': result['normalized_text'] or registration['text'], 'confidence': result['overall_confidence'],
                            'recognition': result})
     return {'plates': plates, 'full_image': is_crop, 'recognitions': details}
 
@@ -230,7 +254,7 @@ def plate_preview(capture_id: str, variant: str = 'original'):
     from dataclasses import replace
     from anpr.config import load_config
     from anpr.recognition.imaging import ImageQualityAnalyzer, AdaptiveImageEnhancer
-    if not re.fullmatch(r'[A-Za-z0-9_-]{1,160}', capture_id) or variant not in ('original','adaptive','rectified','threshold'):
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,160}', capture_id) or variant not in ('original','adaptive','rectified','threshold','serial'):
         raise HTTPException(400, 'Invalid crop or variant')
     path = camera.DIR / (capture_id + '-plate.jpg')
     if not path.is_file():
@@ -240,11 +264,17 @@ def plate_preview(capture_id: str, variant: str = 'original'):
     image = cv2.imread(str(path))
     config = replace(load_config(), mode='accuracy', max_variants=4)
     try:
-        quality = ImageQualityAnalyzer(config).analyze(image)
-        # Preview explicitly requests alternatives; does not alter stored OCR evidence.
-        quality['quality_score'] = min(.4, quality['quality_score'])
-        variants = AdaptiveImageEnhancer(config).variants(image, quality)
-        selected = next((im for name, im in variants if name == variant), image)
+        if variant in ('rectified', 'serial'):
+            from anpr.preprocessing import PlatePreprocessor, PreprocessingConfig
+            processed = PlatePreprocessor(PreprocessingConfig(**config.preprocessing_options)).process(image)
+            selected = processed.ocr_ready_image if variant == 'serial' else processed.rectified_plate
+            if selected is None:
+                raise HTTPException(422, 'No reliable region found for this preview')
+        else:
+            quality = ImageQualityAnalyzer(config).analyze(image)
+            quality['quality_score'] = min(.4, quality['quality_score'])
+            variants = AdaptiveImageEnhancer(config).variants(image, quality)
+            selected = next((im for name, im in variants if name == variant), image)
         ok, encoded = cv2.imencode('.png', selected)
         if not ok:
             raise ValueError('Cannot encode preview')

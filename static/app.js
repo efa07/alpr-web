@@ -113,13 +113,19 @@ async function read(file) {
       const box = document.createElement('div');
       box.className = 'plate';
       const text = document.createElement('strong');
-      text.textContent = p.text;
+      const registration = p.recognition?.registration_crop_read;
+      const displayedText = registration?.text || p.text;
+      text.textContent = displayedText;
       const conf = document.createElement('div');
       conf.textContent = p.recognition ? `${p.recognition.status.replaceAll('_', ' ')} · uncalibrated recognition` : p.confidence == null ? 'Confidence unavailable' : `Model score ${(p.confidence * 100).toFixed(1)}%`;
+      if (registration) {
+        conf.textContent = 'Registration crop · check against the plate';
+        if (p.recognition.normalized_text) conf.textContent += ` · Full crop read: ${p.recognition.normalized_text}`;
+      }
       if (p.recognition?.candidates.length > 1) conf.textContent += ` · Alternatives: ${p.recognition.candidates.slice(1).map(c => c.text).join(', ')}`;
       const copy = document.createElement('button');
       copy.textContent = 'Copy';
-      copy.onclick = () => navigator.clipboard.writeText(p.text).then(() => copy.textContent = 'Copied');
+      copy.onclick = () => navigator.clipboard.writeText(displayedText).then(() => copy.textContent = 'Copied');
       box.append(text, conf, copy);
       $('results').append(box);
     }
@@ -201,6 +207,17 @@ function openPhoto(c, filename) {
   $('photo-caption').textContent = `${cameraName(c.camera_id,c.camera_name)} · ${c.time}`;
   $('photo-original').onclick = () => { $('photo-image').src = `/captures/${encodeURIComponent(c.id)}-plate.jpg`; };
   $('photo-enhanced').onclick = () => { $('photo-image').src = `/api/plate-preview/${encodeURIComponent(c.id)}?variant=adaptive`; };
+  for (const variant of ['rectified', 'serial']) {
+    $(`photo-${variant}`).onclick = () => {
+      const image = $('photo-image');
+      image.onerror = () => {
+        image.onerror = null;
+        $('photo-caption').textContent = 'No reliable crop found. Showing original image.';
+        image.src = `/captures/${encodeURIComponent(filename)}`;
+      };
+      image.src = `/api/plate-preview/${encodeURIComponent(c.id)}?variant=${variant}`;
+    };
+  }
   $('photo-dialog').showModal();
 }
 function renderActivity() {
@@ -215,6 +232,9 @@ function renderActivity() {
     if (c.local_recognition) {
       const local = c.local_recognition;
       plate.append(element('div', 'location-sub', `Local OCR: ${local.normalized_text || 'Unreadable'} · ${local.status.replaceAll('_', ' ')}`));
+      if (local.registration_crop_read) {
+        plate.append(element('div', 'location-sub', `Registration crop: ${local.registration_crop_read.text}`));
+      }
       const review = element('button', 'photo-button', 'Correct');
       review.onclick = async () => {
         const text = window.prompt('Verified plate transcription (check the original crop first):', local.normalized_text || '');
@@ -270,6 +290,58 @@ $('close-reader').onclick = () => $('reader-dialog').close();
 $('close-photo').onclick = () => $('photo-dialog').close();
 $('photo-dialog').addEventListener('close', () => $('photo-image').removeAttribute('src'));
 $('today').textContent = new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'numeric'}).format(new Date());
+const visitTime = new Intl.DateTimeFormat(undefined, {
+  dateStyle: 'medium', timeStyle: 'medium', timeZone: 'Africa/Addis_Ababa'
+});
+
+function stayDuration(seconds) {
+  if (seconds === null) return 'Still inside';
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds % 3600 / 60);
+  return [hours && `${hours}h`, (hours || minutes) && `${minutes}m`, `${seconds % 60}s`].filter(Boolean).join(' ');
+}
+
+function visitGate(camera, time, filename, plate, captureId) {
+  const cell = element('td');
+  if (time) {
+    cell.append(element('div', 'location-name', camera),
+      element('div', 'location-sub', visitTime.format(new Date(time))));
+    if (filename) {
+      const button = element('button', 'photo-button', 'View plate crop');
+      button.onclick = () => openPhoto({id:captureId, plate, camera_name:camera, time:visitTime.format(new Date(time))}, filename);
+      cell.append(button);
+    }
+  } else cell.textContent = '—';
+  return cell;
+}
+
+async function refreshVisits() {
+  try {
+    const response = await fetch('/api/visits', {signal: AbortSignal.timeout(5000)});
+    if (!response.ok) throw new Error('Visit request failed');
+    const visits = await response.json();
+    $('visit-summary').textContent = `${visits.open} inside · ${visits.matched_exits} matched exits · ${visits.unmatched_exits} unmatched exits`;
+    $('visit-log').replaceChildren(...visits.visits.map(visit => {
+      const row = element('tr');
+      row.append(element('td', 'plate-number', visit.plate),
+        visitGate(visit.entry_camera, visit.entry_at, visit.entry_photo, visit.plate, visit.entry_capture_id),
+        visitGate(visit.exit_camera, visit.exit_at, visit.exit_photo, visit.plate, visit.exit_capture_id),
+        element('td', '', stayDuration(visit.stay_seconds)));
+      return row;
+    }));
+    $('unmatched-log').replaceChildren(...visits.recent_unmatched.map(exit => {
+      const row = element('tr');
+      row.append(element('td', 'plate-number', exit.plate),
+        visitGate(exit.camera, exit.seen_at, exit.photo, exit.plate, exit.capture_id));
+      return row;
+    }));
+    $('visit-count').textContent = visits.visits.length ? `Showing ${visits.visits.length} visits · Open visits first` : 'No visits recorded yet.';
+    $('unmatched-count').textContent = visits.recent_unmatched.length ? `Showing ${visits.recent_unmatched.length} recent unmatched exits` : 'No unmatched exits recorded.';
+  } catch {
+    $('visit-summary').textContent = 'Visit data unavailable. Displayed visits may be out of date.';
+  }
+}
+
 async function poll() {
   try {
     const response = await fetch('/api/captures', {signal:AbortSignal.timeout(10000)});
@@ -283,6 +355,7 @@ async function poll() {
       $('rtsp-controls').hidden = data.mode === 'events'; $('event-info').hidden = data.mode !== 'events';
       if (data.mode === 'rtsp') { $('live-image').src = '/live'; loadLine(); } else $('live-image').removeAttribute('src');
     }
+    $('visits').hidden = data.mode !== 'events';
     const connected = data.cameras.filter(c => c.online).length;
     const allConnected = data.cameras.length > 0 && connected === data.cameras.length;
     $('connection-text').textContent = allConnected ? 'System connected' : connected ? 'Some cameras offline' : 'Cameras offline';
@@ -297,6 +370,7 @@ async function poll() {
     const fingerprint = JSON.stringify([data.items,data.cameras.map(c => [c.id,c.name,c.direction])]);
     if (fingerprint !== lastPayload) { lastPayload = fingerprint; renderActivity(); }
     $('updated').textContent = `Updated ${new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}`;
+    if (data.mode === 'events') await refreshVisits();
   } catch {
     stale = true; $('network-error').hidden = false;
     $('connection-text').textContent = 'Connection lost'; $('connection-badge').classList.add('offline');

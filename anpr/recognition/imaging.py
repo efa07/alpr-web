@@ -105,13 +105,14 @@ def text_lines(image):
 class AdaptiveImageEnhancer:
     def __init__(self, config): self.config=config
 
-    def variants(self,image,q):
+    def variants(self,image,q, *, corrected=None, geometry_checked=False):
         yield 'original',image
         if self.config.mode=='fast': return
         limit=min(self.config.max_variants,1 if q['quality_score']>=.85 else 2 if q['quality_score']>=.7 else 3 if q['quality_score']>=.5 else 4)
         count=1
         if limit<=1: return
-        corrected=rectify(image)
+        if not geometry_checked:
+            corrected=rectify(image)
         if corrected is not None and count<limit:
             yield 'rectified',corrected
             count+=1
@@ -131,3 +132,14 @@ class AdaptiveImageEnhancer:
             gray=cv2.cvtColor(image,cv2.COLOR_BGR2GRAY)
             binary=cv2.adaptiveThreshold(gray,255,cv2.ADAPTIVE_THRESH_GAUSSIAN_C,cv2.THRESH_BINARY,15,5)
             yield 'threshold',cv2.cvtColor(binary,cv2.COLOR_GRAY2BGR)
+
+
+
+def registration_crop(image):
+    """Compatibility interface for callers needing only the raw serial crop."""
+    from anpr.preprocessing import PlatePreprocessor
+
+    result = PlatePreprocessor().process(image)
+    if result.serial_crop is None:
+        return None
+    return result.serial_crop, result.glyph_count

@@ -5,6 +5,8 @@
   "max_queue_size": 20,
   "max_processing_time_ms": 1000,
   "max_variants": 3,
+  "preprocessing_enabled": true,
+  "preprocessing_options": {},
   "secondary_enabled": true,
   "ethiopian_characters_enabled": false,
   "amharic_enabled": false,
