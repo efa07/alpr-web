@@ -1,0 +1,34 @@
+{
+  "events": 300,
+  "simulated_cameras": 6,
+  "elapsed_seconds": 44.323481636005454,
+  "throughput_per_second": 6.768421363278013,
+  "p50_total_ms": 879.4108189904364,
+  "p95_total_ms": 945.980411754863,
+  "peak_worker_rss_mb": 480.796875,
+  "rss_growth_mb": 0.86328125,
+  "worker_cpu_percent_one_core": 106.0386013580222,
+  "service": {
+    "ready": true,
+    "processed": 300,
+    "dropped": 0,
+    "timeouts": 0,
+    "models": {
+      "loaded": [
+        "fastplate",
+        "paddle"
+      ],
+      "unavailable": {},
+      "load_time_ms": {
+        "fastplate": 220.53597899503075,
+        "paddle": 1950.4737239913084
+      }
+    },
+    "queue_backlog": 0,
+    "enabled": false,
+    "worker_rss_mb": 471.74609375,
+    "worker_threads": 6
+  },
+  "errors": 0,
+  "note": "Finite soak, not proof of indefinite leak freedom. Total latency includes queue wait; no camera networking."
+}

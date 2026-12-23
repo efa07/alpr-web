@@ -37,7 +37,7 @@ def extract_plate_image(snapshot: bytes) -> tuple[str, bytes] | None:
                 if image.width > scene.width // 2 or image.height > scene.height // 2:
                     return None
                 image.load()
-                return plate, straighten_plate(image, crop)
+                return plate, crop  # Preserve original compressed bytes; rectify only as an OCR variant.
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
         # Incomplete frames or a different camera format must not save a scene.
         return None

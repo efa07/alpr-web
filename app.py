@@ -3,6 +3,9 @@ import os
 import threading
 from contextlib import asynccontextmanager
 from statistics import mean
+from concurrent.futures import TimeoutError
+from anpr.service import enabled as upgraded_enabled, get_service
+from anpr.recognition.imaging import crop_plate
 
 import camera
 import dahua_events
@@ -10,8 +13,8 @@ import trigger
 import cv2
 import numpy as np
 from fast_alpr import ALPR
-from fastapi import Body, FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import Body, FastAPI, File, HTTPException, UploadFile, Header
+from fastapi.responses import FileResponse, StreamingResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 MODE = os.getenv('CAPTURE_MODE', 'events')
@@ -32,12 +35,18 @@ def get_alpr():
 
 @asynccontextmanager
 async def lifespan(app):
+    if upgraded_enabled():
+        get_service().start()
     if MODE == 'events':
         listeners.extend(dahua_events.AnprListener(c) for c in dahua_events.configurations())
         for listener in listeners:
             listener.start()
     else:
-        camera.start(get_alpr())
+        if upgraded_enabled():
+            from anpr.rtsp import RTSPRecognition
+            camera.start(RTSPRecognition())
+        else:
+            camera.start(get_alpr())
     try:
         yield
     finally:
@@ -46,6 +55,8 @@ async def lifespan(app):
         for listener in listeners:
             listener.join(timeout=.2)
         listeners.clear()
+        if upgraded_enabled():
+            get_service().close()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -107,11 +118,25 @@ def update_capture_line(payload: dict = Body(...)):
 
 
 @app.post("/api/recognize")
-def recognize(file: UploadFile = File(...)):
-    data = np.frombuffer(file.file.read(), np.uint8)
+def recognize(file: UploadFile = File(...), cropped: bool | None = None):
+    payload = file.file.read(16 * 1024 * 1024 + 1)
+    if len(payload) > 16 * 1024 * 1024:
+        raise HTTPException(413, "Image exceeds 16 MB upload limit")
+    from io import BytesIO
+    from PIL import Image, UnidentifiedImageError
+    try:
+        with Image.open(BytesIO(payload)) as header:
+            if header.width * header.height > 24_000_000:
+                raise HTTPException(413, 'Image exceeds 24 megapixels')
+    except (OSError, UnidentifiedImageError, Image.DecompressionBombError):
+        raise HTTPException(400, "That file isn't a readable image. Try a JPG or PNG.")
+    data = np.frombuffer(payload, np.uint8)
     frame = cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
     if frame is None:
         raise HTTPException(400, "That file isn't a readable image. Try a JPG or PNG.")
+
+    if upgraded_enabled():
+        return recognize_upgraded(frame, cropped)
 
     with ocr_lock:
         engine = get_alpr()
@@ -122,3 +147,107 @@ def recognize(file: UploadFile = File(...)):
         # Tight crops may have no detectable plate inside them.
         p = to_plate(engine.ocr.predict(frame))
         return {"plates": [p] if p else [], "full_image": True}
+
+
+@app.get('/api/recognition-status')
+def recognition_status():
+    return get_service().status() if upgraded_enabled() else {'enabled': False}
+
+
+def recognize_upgraded(frame, cropped=None):
+    service = get_service()
+    if not service.status()['ready']:
+        service.start()
+        raise HTTPException(503, 'OCR models are warming up; retry shortly')
+    if frame.shape[0] * frame.shape[1] > 24_000_000:
+        raise HTTPException(413, 'Image exceeds 24 megapixels')
+    # Small uploaded crops bypass full-scene detection. Explicit crop behavior is
+    # selected with cropped=true/false for layouts outside this heuristic.
+    is_crop = cropped if cropped is not None else frame.shape[0] <= 512 and frame.shape[1] <= 1024
+    crops = [(frame, None)] if is_crop else []
+    if not is_crop:
+        with ocr_lock:
+            try:
+                detector = get_detector()
+                detections = detector.predict(frame)
+            except (FileNotFoundError, ValueError, RuntimeError) as exc:
+                raise HTTPException(503, 'Plate detector unavailable; submit a cropped plate with cropped=true')
+        for d in sorted(detections, key=lambda d: d.confidence, reverse=True)[:5]:
+            b = d.bounding_box
+            try: crops.append(crop_plate(frame, (b.x1,b.y1,b.x2,b.y2), service.config.padding))
+            except ValueError: continue
+    plates = []
+    details = []
+    for crop, complete in crops:
+        try:
+            future = service.submit(crop, complete=complete)
+            result = future.result(timeout=service.config.queue_max_age_seconds + service.config.max_processing_time_ms / 1000 + 1)
+        except RuntimeError as exc:
+            raise HTTPException(503, str(exc))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        except TimeoutError:
+            future.cancel()
+            raise HTTPException(504, 'OCR queue wait exceeded')
+        details.append(result)
+        if result['normalized_text']:
+            plates.append({'text': result['normalized_text'], 'confidence': result['overall_confidence'],
+                           'recognition': result})
+    return {'plates': plates, 'full_image': is_crop, 'recognitions': details}
+
+
+_detector = None
+
+def get_detector():
+    global _detector
+    if _detector is None:
+        from anpr.detector import local_detector
+        _detector = local_detector()
+    return _detector
+
+
+@app.post('/api/recognition-review')
+def recognition_review(payload: dict = Body(...), authorization: str | None = Header(default=None)):
+    import secrets
+    from anpr.feedback import save_feedback
+    token = os.getenv('ANPR_REVIEW_TOKEN')
+    if not token:
+        raise HTTPException(403, 'Operator review is disabled until ANPR_REVIEW_TOKEN is configured')
+    if not authorization or not secrets.compare_digest(authorization, 'Bearer ' + token):
+        raise HTTPException(401, 'Operator credentials required')
+    try:
+        return save_feedback(camera.DIR, payload.get('capture_id', ''), payload.get('text', ''),
+                             payload.get('error_category', 'other'), 'authorized-local-operator')
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, str(exc))
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc))
+
+
+@app.get('/api/plate-preview/{capture_id}')
+def plate_preview(capture_id: str, variant: str = 'original'):
+    import re
+    from dataclasses import replace
+    from anpr.config import load_config
+    from anpr.recognition.imaging import ImageQualityAnalyzer, AdaptiveImageEnhancer
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,160}', capture_id) or variant not in ('original','adaptive','rectified','threshold'):
+        raise HTTPException(400, 'Invalid crop or variant')
+    path = camera.DIR / (capture_id + '-plate.jpg')
+    if not path.is_file():
+        raise HTTPException(404, 'Capture crop not found or expired')
+    if variant == 'original':
+        return FileResponse(path, media_type='image/jpeg')
+    image = cv2.imread(str(path))
+    config = replace(load_config(), mode='accuracy', max_variants=4)
+    try:
+        quality = ImageQualityAnalyzer(config).analyze(image)
+        # Preview explicitly requests alternatives; does not alter stored OCR evidence.
+        quality['quality_score'] = min(.4, quality['quality_score'])
+        variants = AdaptiveImageEnhancer(config).variants(image, quality)
+        selected = next((im for name, im in variants if name == variant), image)
+        ok, encoded = cv2.imencode('.png', selected)
+        if not ok:
+            raise ValueError('Cannot encode preview')
+    except (ValueError, cv2.error):
+        raise HTTPException(400, 'Cannot enhance this crop')
+    return Response(encoded.tobytes(), media_type='image/png', headers={'Cache-Control':'no-store'})

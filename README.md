@@ -1,3 +1,7 @@
+> A CPU character detector has been trained on the Ethiopian YOLO v1 and v3 archives. See [training results](docs/ethiopian-character-training-results.md).
+
+> **CPU-only Ethiopian OCR upgrade:** implementation and offline models are available behind `ANPR_ENABLED=1`. Use `ANPR_ENABLED=1 ./run.sh`; the upgraded dependencies are isolated in `.venv-anpr`. Start with [installation](docs/anpr-installation.md), [architecture](docs/anpr-architecture.md), [measured benchmarks](docs/anpr-benchmark-results.md), and [limitations/rollback](docs/anpr-troubleshooting.md). Automatic acceptance remains disabled until labeled validation. The original engine remains available with `ANPR_ENABLED=0 ANPR_VENV=.venv ./run.sh`.
+
 # Plate reader
 
 Needs Linux (x86_64), Python 3.11 to 3.13, and internet for setup and first start.

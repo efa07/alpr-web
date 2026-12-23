@@ -1,0 +1,21 @@
+{
+  "images": 126,
+  "source_groups": 63,
+  "reference": "Dominant glyph run reconstructed from held-out boxes. Approximation, not a verified registration transcription.",
+  "results": {
+    "ethiopian-characters": {
+      "eligible": 122,
+      "returned": 99,
+      "exact": 2,
+      "p50_ms": 3.6219994944985956,
+      "p95_ms": 4.822098489967175
+    },
+    "fastplateocr": {
+      "eligible": 122,
+      "returned": 104,
+      "exact": 18,
+      "p50_ms": 41.31886899995152,
+      "p95_ms": 45.387161742837634
+    }
+  }
+}

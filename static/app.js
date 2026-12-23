@@ -1,6 +1,6 @@
 
 const $ = id => document.getElementById(id);
-const plateNumber = text => String(text ?? '').replace(/[^0-9]/g, '');
+const plateNumber = text => String(text ?? '').normalize('NFC').trim();
 let latest = 0;
 let captureLine = null, drawing = false, firstPoint = null, savingLine = false;
 
@@ -115,7 +115,8 @@ async function read(file) {
       const text = document.createElement('strong');
       text.textContent = p.text;
       const conf = document.createElement('div');
-      conf.textContent = `Confidence ${(p.confidence * 100).toFixed(1)}%`;
+      conf.textContent = p.recognition ? `${p.recognition.status.replaceAll('_', ' ')} · uncalibrated recognition` : p.confidence == null ? 'Confidence unavailable' : `Model score ${(p.confidence * 100).toFixed(1)}%`;
+      if (p.recognition?.candidates.length > 1) conf.textContent += ` · Alternatives: ${p.recognition.candidates.slice(1).map(c => c.text).join(', ')}`;
       const copy = document.createElement('button');
       copy.textContent = 'Copy';
       copy.onclick = () => navigator.clipboard.writeText(p.text).then(() => copy.textContent = 'Copied');
@@ -195,20 +196,40 @@ function renderCameras() {
   if (focusId) [...document.querySelectorAll('.camera-card')].find(c => c.dataset.cameraId === focusId)?.focus({preventScroll:true});
 }
 function openPhoto(c, filename) {
-  $('photo-title').textContent = plateNumber(c.plate) || 'Unreadable plate';
+  $('photo-title').textContent = plateNumber(c.plate_identity || c.plate) || 'Unreadable plate';
   $('photo-image').src = `/captures/${encodeURIComponent(filename)}`;
   $('photo-caption').textContent = `${cameraName(c.camera_id,c.camera_name)} · ${c.time}`;
+  $('photo-original').onclick = () => { $('photo-image').src = `/captures/${encodeURIComponent(c.id)}-plate.jpg`; };
+  $('photo-enhanced').onclick = () => { $('photo-image').src = `/api/plate-preview/${encodeURIComponent(c.id)}?variant=adaptive`; };
   $('photo-dialog').showModal();
 }
 function renderActivity() {
   const query = $('plate-search').value.trim();
   const items = data.items.filter(c => (selectedCamera === 'all' || c.camera_id === selectedCamera)
     && (directionFilter === 'all' || movement(c) === directionFilter)
-    && (!query || plateNumber(c.plate).includes(query)));
+    && (!query || plateNumber(c.plate_identity || c.plate).includes(query)));
   $('log').replaceChildren(...items.map(c => {
     const row = element('tr');
-    const digits = plateNumber(c.plate);
+    const digits = plateNumber(c.plate_identity || c.plate);
     const plate = element('td'); plate.append(element('span',`plate-number${digits ? '' : ' unreadable'}`,digits || 'Unreadable'));
+    if (c.local_recognition) {
+      const local = c.local_recognition;
+      plate.append(element('div', 'location-sub', `Local OCR: ${local.normalized_text || 'Unreadable'} · ${local.status.replaceAll('_', ' ')}`));
+      const review = element('button', 'photo-button', 'Correct');
+      review.onclick = async () => {
+        const text = window.prompt('Verified plate transcription (check the original crop first):', local.normalized_text || '');
+        if (!text) return;
+        const token = window.prompt('Operator review token:');
+        if (!token) return;
+        try {
+          const response = await fetch('/api/recognition-review', {method:'POST', headers:{'Content-Type':'application/json', Authorization:`Bearer ${token}`}, body:JSON.stringify({capture_id:c.id,text,error_category:'other'})});
+          const saved = await response.json();
+          if (!response.ok) throw new Error(saved.detail || 'Could not save correction');
+          review.textContent = 'Correction saved';
+        } catch (e) { window.alert(e.message); }
+      };
+      plate.append(review);
+    }
     const photo = element('td');
     const filename = c.trigger === 'event' ? c.image_file : `${c.id}-plate.jpg`;
     if (filename) {

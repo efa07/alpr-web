@@ -1,0 +1,13 @@
+{
+  "enabled": false,
+  "mode": "balanced",
+  "inference_threads": 1,
+  "max_queue_size": 20,
+  "max_processing_time_ms": 1000,
+  "max_variants": 3,
+  "secondary_enabled": true,
+  "ethiopian_characters_enabled": false,
+  "amharic_enabled": false,
+  "super_resolution_enabled": false,
+  "cameras": {}
+}

@@ -1,0 +1,16 @@
+.venv/
+.venv-anpr/
+__pycache__/
+*.pyc
+models/**/*.onnx
+models/**/*.pdiparams
+models/**/*.pb
+models/paddle/inference.json
+models/paddle/inference.yml
+dataset/
+training-output/
+*.zip
+captures/recognition/
+captures/feedback/
+
+models/ethiopian-characters/inference.json

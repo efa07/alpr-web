@@ -83,7 +83,8 @@ def camera_url():
 def recent(limit=20):
     if not LOG.exists():
         return []
-    return [json.loads(line) for line in LOG.read_text().splitlines()[-limit:]][::-1]
+    from anpr.integration import read_metadata
+    return [read_metadata(json.loads(line), DIR) for line in LOG.read_text().splitlines()[-limit:]][::-1]
 
 
 def start(alpr):
@@ -130,6 +131,9 @@ def start(alpr):
                 time.sleep(0.05)
                 continue
             try:
+                if getattr(alpr, "upgraded", False):
+                    alpr.process(frame, DIR)
+                    continue
                 results = alpr.predict(frame)
                 if not results:
                     continue

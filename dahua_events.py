@@ -402,6 +402,8 @@ class CaptureStore:
             for key, (created, _) in list(mapping.items()):
                 if now - created >= ttl:
                     del mapping[key]
+            while len(mapping) > 20:
+                del mapping[min(mapping, key=lambda key: mapping[key][0])]
 
     def persist(self, row):
         path = EVENT_DIR / (row['id'] + '.json')
@@ -414,6 +416,8 @@ class CaptureStore:
         (EVENT_DIR.parent / filename).write_bytes(crop)
         row['image_file'] = filename
         self.persist(row)
+        from anpr.integration import enrich_capture
+        enrich_capture(dict(row), crop, EVENT_DIR.parent)
 
     def add_plate(self, plate, lane, captured_at, direction, dedupe_seconds):
         now = time.monotonic()
@@ -427,6 +431,7 @@ class CaptureStore:
             return dict(row), True
         row = {'id': 'event-' + uuid.uuid4().hex,
                'plate': ''.join(c for c in plate if c in '0123456789'),
+               'plate_identity': plate, 'raw_camera_text': plate,
                'camera_id': self.config['id'], 'camera_name': self.config['name'],
                'time': captured_at, 'lane': lane or '', 'direction': direction,
                'confidence': None, 'recognition': 'camera', 'trigger': 'event',
@@ -490,7 +495,8 @@ def recent(limit=20):
     rows = []
     for path in EVENT_DIR.glob('*.json'):
         try:
-            rows.append(json.loads(path.read_text()))
+            from anpr.integration import read_metadata
+            rows.append(read_metadata(json.loads(path.read_text()), EVENT_DIR.parent))
         except (OSError, ValueError):
             continue
     return sorted(rows, key=lambda row: row['time'], reverse=True)[:limit]
