@@ -201,11 +201,16 @@ function renderCameras() {
   $('camera-filter').value = selectedCamera;
   if (focusId) [...document.querySelectorAll('.camera-card')].find(c => c.dataset.cameraId === focusId)?.focus({preventScroll:true});
 }
+function capturePhotoUrl(filename, capture) {
+  const path = `/captures/${encodeURIComponent(filename)}`;
+  return capture.photo_revision == null ? path : `${path}?v=${encodeURIComponent(capture.photo_revision)}`;
+}
+
 function openPhoto(c, filename) {
-  $('photo-title').textContent = plateNumber(c.plate_identity || c.plate) || 'Unreadable plate';
-  $('photo-image').src = `/captures/${encodeURIComponent(filename)}`;
+  $('photo-title').textContent = plateNumber(c.plate) || 'Unreadable plate';
+  $('photo-image').src = capturePhotoUrl(filename, c);
   $('photo-caption').textContent = `${cameraName(c.camera_id,c.camera_name)} · ${c.time}`;
-  $('photo-original').onclick = () => { $('photo-image').src = `/captures/${encodeURIComponent(c.id)}-plate.jpg`; };
+  $('photo-original').onclick = () => { $('photo-image').src = capturePhotoUrl(`${c.id}-plate.jpg`, c); };
   $('photo-enhanced').onclick = () => { $('photo-image').src = `/api/plate-preview/${encodeURIComponent(c.id)}?variant=adaptive`; };
   for (const variant of ['rectified', 'serial']) {
     $(`photo-${variant}`).onclick = () => {
@@ -213,7 +218,7 @@ function openPhoto(c, filename) {
       image.onerror = () => {
         image.onerror = null;
         $('photo-caption').textContent = 'No reliable crop found. Showing original image.';
-        image.src = `/captures/${encodeURIComponent(filename)}`;
+        image.src = capturePhotoUrl(filename, c);
       };
       image.src = `/api/plate-preview/${encodeURIComponent(c.id)}?variant=${variant}`;
     };
@@ -224,20 +229,22 @@ function renderActivity() {
   const query = $('plate-search').value.trim();
   const items = data.items.filter(c => (selectedCamera === 'all' || c.camera_id === selectedCamera)
     && (directionFilter === 'all' || movement(c) === directionFilter)
-    && (!query || plateNumber(c.plate_identity || c.plate).includes(query)));
+    && (!query || plateNumber(c.plate).includes(query)));
   $('log').replaceChildren(...items.map(c => {
     const row = element('tr');
-    const digits = plateNumber(c.plate_identity || c.plate);
+    const digits = plateNumber(c.plate);
     const plate = element('td'); plate.append(element('span',`plate-number${digits ? '' : ' unreadable'}`,digits || 'Unreadable'));
-    if (c.local_recognition) {
-      const local = c.local_recognition;
-      plate.append(element('div', 'location-sub', `Local OCR: ${local.normalized_text || 'Unreadable'} · ${local.status.replaceAll('_', ' ')}`));
-      if (local.registration_crop_read) {
-        plate.append(element('div', 'location-sub', `Registration crop: ${local.registration_crop_read.text}`));
-      }
+    if (c.recognition === 'local_pending') {
+      plate.firstElementChild.textContent = 'Waiting for local OCR';
+    }
+    if (c.local_recognition || c.recognition === 'operator_verified') {
+      const status = c.recognition === 'operator_verified' ? 'Operator verified'
+        : c.visit_match_eligible ? 'Local serial · eligible for visit matching' : 'Local OCR · review required';
+      plate.append(element('div', 'location-sub', status));
       const review = element('button', 'photo-button', 'Correct');
       review.onclick = async () => {
-        const text = window.prompt('Verified plate transcription (check the original crop first):', local.normalized_text || '');
+        const gate = ['entry', 'exit'].includes(c.direction);
+        const text = window.prompt(gate ? 'Verify the plate serial against the original crop:' : 'Verify the plate text against the original crop:', c.plate || '');
         if (!text) return;
         const token = window.prompt('Operator review token:');
         if (!token) return;
@@ -245,7 +252,7 @@ function renderActivity() {
           const response = await fetch('/api/recognition-review', {method:'POST', headers:{'Content-Type':'application/json', Authorization:`Bearer ${token}`}, body:JSON.stringify({capture_id:c.id,text,error_category:'other'})});
           const saved = await response.json();
           if (!response.ok) throw new Error(saved.detail || 'Could not save correction');
-          review.textContent = 'Correction saved';
+          review.textContent = saved.visit_updated ? 'Visit updated' : 'Correction saved';
         } catch (e) { window.alert(e.message); }
       };
       plate.append(review);
@@ -255,12 +262,15 @@ function renderActivity() {
     if (filename) {
       const button = element('button','photo-button');
       button.setAttribute('aria-label', `View photo of plate ${digits || 'unreadable'}`);
-      const img = element('img'); img.src = `/captures/${encodeURIComponent(filename)}`; img.alt = `Plate ${digits || 'unreadable'}`; img.loading = 'lazy';
+      const img = element('img'); img.src = capturePhotoUrl(filename, c); img.alt = `Plate ${digits || 'unreadable'}`; img.loading = 'lazy';
       img.onerror = () => { button.replaceWith(element('span','photo-missing','Photo unavailable')); };
       button.append(img); button.onclick = () => openPhoto(c,c.trigger === 'event' ? filename : `${c.id}-full.jpg`); photo.append(button);
     } else photo.append(element('span','photo-missing','Photo pending or unavailable'));
-    const location = element('td'); location.append(element('div','location-name',cameraName(c.camera_id,c.camera_name)),element('div','location-sub',c.lane ? `Lane ${c.lane}` : c.recognition === 'camera' ? 'Camera reading' : 'Plate reader'));
+    const location = element('td'); location.append(element('div','location-name',cameraName(c.camera_id,c.camera_name)),element('div','location-sub',c.lane ? `Lane ${c.lane}` : 'Local plate reader'));
     const dir = movement(c), move = element('td'); move.append(element('span',`movement ${['entry','exit'].includes(dir) ? dir : ''}`,dir === 'entry' ? '↙ Entry' : dir === 'exit' ? '↗ Exit' : '—'));
+    if (dir === 'exit' && Number.isInteger(c.stay_seconds)) {
+      move.append(element('div', 'location-sub', `Parked ${stayDuration(c.stay_seconds)}`));
+    }
     const time = element('td'); const match = String(c.time).match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(.*)$/);
     time.append(element('div','capture-time',match ? match[2] : c.time));
     if (match) time.append(element('div','capture-date',`${match[1]}${match[3]}`));

@@ -1,19 +1,17 @@
 """Upgrade the existing RTSP loop without OCR on full frames or unbounded frame retention."""
 import json
 import time
-import threading
 from pathlib import Path
 import cv2
 from .config import load_config
 from .detector import local_detector
 from .service import get_service
-from .recognition.consensus import FrameObservation,FrameSelector
+from .recognition.consensus import FrameObservation, FrameSelector, same_plate_track
 from .recognition.imaging import ImageQualityAnalyzer,crop_plate
 import trigger
 
 
 class RTSPRecognition:
-    upgraded=True
     def __init__(self):
         self.detector=local_detector()
         self.config=load_config('rtsp')
@@ -28,11 +26,7 @@ class RTSPRecognition:
         self.crossing=trigger.Crossing();self.saved_track=False
         self.frames.tracks.clear()
 
-    @staticmethod
-    def associated(a,b):
-        inter=max(0,min(a.x2,b.x2)-max(a.x1,b.x1))*max(0,min(a.y2,b.y2)-max(a.y1,b.y1))
-        area_a=(a.x2-a.x1)*(a.y2-a.y1);area_b=(b.x2-b.x1)*(b.y2-b.y1)
-        return inter/max(1,area_a+area_b-inter)>.5 and min(area_a,area_b)/max(1,area_a,area_b)>.6
+    associated = staticmethod(same_plate_track)
 
     def process(self,frame,root):
         now=time.monotonic();line=trigger.get_line()

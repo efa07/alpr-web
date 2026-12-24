@@ -1,5 +1,4 @@
 {
-  "enabled": false,
   "mode": "balanced",
   "inference_threads": 1,
   "max_queue_size": 20,

@@ -15,7 +15,7 @@ def provision(cache):
     target=ROOT/'models'; target.mkdir(exist_ok=True)
     manifest=target/'manifest.json'
     if manifest.exists(): models=json.loads(manifest.read_text())['models']
-    for key,name in [('fastplate','cct-s-v2-global-model'),('legacy','cct-xs-v2-global-model')]:
+    for key,name in [('fastplate','cct-s-v2-global-model')]:
         urls=AVAILABLE_ONNX_MODELS[name]
         paths=[]
         for url in urls:

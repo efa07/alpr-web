@@ -81,7 +81,7 @@ class RecognitionService:
     def submit(self,image,camera_id=None,frame_id='still',complete=None,callback=None):
         from .recognition.imaging import valid_image
         if isinstance(image,list):
-            if not image or len(image)>self.config.best_frames:
+            if not image or len(image)>camera_config(self.config, camera_id).best_frames:
                 raise ValueError('Invalid frame batch size')
             for observation in image: valid_image(observation.crop,self.config.max_crop_pixels)
             image=[replace(o,crop=o.crop.copy()) for o in image]
@@ -126,6 +126,14 @@ class RecognitionService:
             self.process.close(); self.process=None
         if self.pipe: self.pipe.close(); self.pipe=None
 
+    def _request(self, job, budget):
+        self.pipe.send(job)
+        end = time.monotonic() + budget
+        while not self.stop_event.is_set() and time.monotonic() < end:
+            if self.pipe.poll(min(.05, max(0, end - time.monotonic()))):
+                return self.pipe.recv()
+        return None
+
     def _run(self):
         try:
             while not self.stop_event.is_set():
@@ -139,13 +147,16 @@ class RecognitionService:
                     if time.monotonic()-created>self.config.queue_max_age_seconds:
                         self.state['dropped']+=1
                         future.set_result(RecognitionResult(errors=['Stale queued frame dropped']).to_dict()); continue
-                    self.pipe.send((image,camera_id,frame_id,complete))
-                    budget=camera_config(self.config,camera_id).max_processing_time_ms/1000
-                    end=time.monotonic()+budget
-                    response=None
-                    while not self.stop_event.is_set() and time.monotonic()<end:
-                        if self.pipe.poll(min(.05,max(0,end-time.monotonic()))):
-                            response=self.pipe.recv(); break
+                    frame_count = len(image) if isinstance(image, list) else 1
+                    budget = camera_config(self.config, camera_id).max_processing_time_ms * frame_count / 1000
+                    job = (image, camera_id, frame_id, complete)
+                    try:
+                        response = self._request(job, budget)
+                    except (OSError, EOFError):
+                        log.warning('OCR worker connection closed; retrying capture %s once', frame_id)
+                        if self.stop_event.is_set() or not self._launch():
+                            raise
+                        response = self._request(job, budget)
                     if response is None:
                         self.state['timeouts']+=1
                         self._kill()
@@ -168,7 +179,7 @@ class RecognitionService:
                 except queue.Empty: break
 
     def status(self):
-        status={**self.state,'queue_backlog':self.jobs.qsize(),'enabled':self.config.enabled}
+        status={**self.state,'queue_backlog':self.jobs.qsize(),'enabled':True}
         try:
             import psutil
             if self.process and self.process.pid:
@@ -197,5 +208,3 @@ def get_service():
     with _service_lock:
         if _service is None or _service.stop_event.is_set(): _service=RecognitionService()
         return _service
-
-def enabled(): return load_config().enabled

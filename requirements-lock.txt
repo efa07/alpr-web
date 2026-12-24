@@ -11,7 +11,6 @@ click==8.5.1
 colorlog==6.12.0
 crc32c==2.9.post0
 cryptography==51.0.1
-fast-alpr==0.4.0
 fast-plate-ocr==1.1.0
 fastapi==0.168.4
 filelock==4.7.0

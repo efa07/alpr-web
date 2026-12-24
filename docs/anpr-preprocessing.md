@@ -1,6 +1,6 @@
 # Plate preprocessing
 
-The Dahua listener saves the original camera crop and, when local OCR is enabled, queues its decoded image in the existing CPU worker. In RTSP mode, the worker receives selected frames from the tracked plate. The image reader submits crops through the same worker. The new preprocessor runs on those in-memory crops before local FastPlateOCR or PaddleOCR. The existing gate matching still uses the camera-supplied full plate identity. A cropped serial lacks the surrounding identity information needed for that match.
+The Dahua listener saves the original camera crop and, when local OCR is enabled, queues its decoded image in the existing CPU worker. In RTSP mode, the worker receives selected frames from the tracked plate. The image reader submits crops through the same worker. The new preprocessor runs on those in-memory crops before local FastPlateOCR or PaddleOCR. Gate matching uses exact agreement between high-scoring local serial crops. The serial can omit a region or category, so this match alone does not verify the vehicle identity.
 
 `anpr.preprocessing.PlatePreprocessor.process(image)` accepts a BGR uint8 array. It returns the original, the rectified full plate, the grayscale serial crop, the OCR-ready image, candidate geometry, layout, confidence scores, fallback and timing. Missing outputs are `None`. Confidence scores describe geometric evidence and image quality. PaddleOCR's confidence remains a separate model score. In production, the app stores only result metadata and keeps the existing original capture.
 
@@ -19,8 +19,7 @@ Use the existing runtime dependencies, OpenCV and NumPy. The serial OCR uses the
 
 ```bash
 ./setup.sh
-.venv-anpr/bin/python -m pip install -r requirements-ocr-secondary.txt
-ANPR_ENABLED=1 ./run.sh
+./run.sh
 ```
 
 Set `preprocessing_enabled` in `anpr.json` to toggle the new stage in balanced or accuracy mode. Fast mode uses the existing fast route. Set `secondary_enabled` to enable the PaddleOCR serial read. The captured photo dialog includes **Rectified plate** and **Serial crop** previews.

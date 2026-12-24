@@ -18,7 +18,10 @@ class VisitTests(unittest.TestCase):
         self.store = dahua_events.visit_store()
 
     def capture(self, gate, plate, time, direction):
-        return gate.add_plate(plate, '1', f'2026-12-23 {time} GMT+3', direction, 15)[0]
+        row = gate.new_row('1', f'2026-12-23 {time} GMT+3', direction)
+        row.update(plate_identity=plate, recognition='local_serial')
+        self.store.record(row)
+        return row
 
     def test_match_survives_restart_and_records_elapsed_time(self):
         entry = self.capture(self.entry, 'AA49997A', '09:05:00', 'entry')
@@ -47,7 +50,7 @@ class VisitTests(unittest.TestCase):
         self.assertEqual(visit['stay_seconds'], 900)
         self.assertEqual((overview['matched_exits'], overview['unmatched_exits']), (1, 0))
 
-    def test_same_camera_can_record_opposite_direction_in_dedupe_window(self):
+    def test_same_camera_can_record_opposite_direction(self):
         entry = self.capture(self.entry, 'AA49997A', '09:05:00', 'entry')
         exit = self.capture(self.entry, 'AA49997A', '09:05:02', 'exit')
         self.assertNotEqual(entry['id'], exit['id'])
@@ -74,3 +77,48 @@ class VisitTests(unittest.TestCase):
         visit, = vehicle_visits()['visits']
         self.assertEqual(visit['entry_photo'], filename)
         self.assertIsNone(visit['exit_photo'])
+
+    def test_review_repairs_history_and_displays_verified_serial(self):
+        from app import captures, recognition_review
+
+        entry = self.capture(self.entry, 'BB0829', '09:05:00', 'entry')
+        exit = self.capture(self.exit, 'B80829', '09:20:00', 'exit')
+        self.assertEqual(self.store.overview()['unmatched_exits'], 1)
+        for row in (entry, exit):
+            filename = row['id'] + '-plate.jpg'
+            (dahua_events.EVENT_DIR.parent / filename).touch()
+            self.entry.persist({**row, 'image_file': filename})
+        with patch.dict('os.environ', {'ANPR_REVIEW_TOKEN': 'test-token'}), \
+                patch('app.camera.DIR', dahua_events.EVENT_DIR.parent), \
+                patch('app.camera.recent', return_value=[]):
+            for _ in range(2):
+                response = recognition_review({'capture_id': entry['id'], 'text': 'b 80829'}, 'Bearer test-token')
+                self.assertTrue(response['visit_updated'])
+            self.store.record(entry)
+            departure, arrival = captures()['items']
+        self.assertEqual((arrival['plate'], arrival['recognition']), ('B80829', 'operator_verified'))
+        self.assertEqual(departure['stay_seconds'], 900)
+        overview = self.store.overview()
+        self.assertEqual((overview['open'], overview['matched_exits'], overview['unmatched_exits']), (0, 1, 0))
+
+    def test_entry_ocr_finishing_after_exit_uses_capture_time(self):
+        self.capture(self.exit, 'B80829', '09:20:00', 'exit')
+        self.capture(self.entry, 'B80829', '09:05:00', 'entry')
+        overview = self.store.overview()
+        self.assertEqual(overview['unmatched_exits'], 0)
+        self.assertEqual(overview['visits'][0]['stay_seconds'], 900)
+
+    def test_quick_return_after_exit_is_a_separate_passage(self):
+        from unittest.mock import Mock
+
+        save = Mock()
+        for gate, direction, time in [
+            (self.entry, 'entry', '09:05:00'),
+            (self.exit, 'exit', '09:05:05'),
+            (self.entry, 'entry', '09:05:10'),
+            (self.exit, 'exit', '09:05:15'),
+        ]:
+            row = gate.new_row('1', f'2026-12-23 {time} GMT+3', direction)
+            self.store.record_gate_capture({**row, 'plate_identity': 'C88380'}, .85, save)
+        self.assertEqual(save.call_count, 4)
+        self.assertEqual(self.store.overview()['matched_exits'], 2)

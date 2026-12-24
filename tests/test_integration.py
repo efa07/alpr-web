@@ -1,6 +1,6 @@
 import io,json,os,tempfile,time,unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from concurrent.futures import Future
 import cv2
 from fastapi import HTTPException,UploadFile
@@ -12,22 +12,31 @@ from tests.test_recognition import plate
 import app
 
 class IntegrationTests(unittest.TestCase):
-    def test_legacy_api_contract(self):
-        from types import SimpleNamespace
-        fake=SimpleNamespace(predict=lambda im:[SimpleNamespace(ocr=SimpleNamespace(text='A12345',confidence=.9))])
-        ok,data=cv2.imencode('.png',plate())
-        with patch('app.upgraded_enabled',return_value=False),patch('app.get_alpr',return_value=fake):
-            result=app.recognize(UploadFile(io.BytesIO(data.tobytes()),filename='plate.png'))
-        self.assertEqual(result,{'plates':[{'text':'A12345','confidence':.9}],'full_image':False})
     def test_bad_upload(self):
         with self.assertRaises(HTTPException) as ctx: app.recognize(UploadFile(io.BytesIO(b'bad'),filename='bad'))
         self.assertEqual(ctx.exception.status_code,400)
-    def test_upgraded_contract_and_null_confidence(self):
+    def test_upload_uses_worker_and_preserves_null_confidence(self):
         future=Future();future.set_result({'normalized_text':'A12345','overall_confidence':None,'status':'NEEDS_REVIEW'})
-        from unittest.mock import Mock
         service=Mock(config=Config());service.status.return_value={'ready':True};service.submit.return_value=future
-        with patch('app.get_service',return_value=service): result=app.recognize_upgraded(plate())
+        ok, encoded = cv2.imencode('.png', plate())
+        self.assertTrue(ok)
+        with patch('app.get_service', return_value=service):
+            result = app.recognize(UploadFile(io.BytesIO(encoded.tobytes()), filename='plate.png'))
+        service.submit.assert_called_once()
         self.assertIsNone(result['plates'][0]['confidence']);self.assertEqual(result['plates'][0]['text'],'A12345')
+    def test_scene_crop_requires_one_plate(self):
+        from types import SimpleNamespace
+        from anpr.detector import crop_single_plate_jpeg
+        jpeg = cv2.imencode('.jpg', plate())[1].tobytes()
+        detection = SimpleNamespace(bounding_box=SimpleNamespace(x1=10, y1=6, x2=130, y2=44))
+        with patch('anpr.detector.detect_plates', return_value=[detection, detection]):
+            self.assertIsNone(crop_single_plate_jpeg(jpeg))
+        with patch('anpr.detector.detect_plates', return_value=[detection]):
+            cropped = crop_single_plate_jpeg(jpeg)
+        self.assertIsNotNone(cropped)
+        import numpy as np
+        self.assertLess(cv2.imdecode(np.frombuffer(cropped, np.uint8), 1).shape[1], plate().shape[1])
+
     def test_feedback_authorization(self):
         with patch.dict(os.environ,{'ANPR_REVIEW_TOKEN':'secret-token'}):
             with self.assertRaises(HTTPException) as ctx: app.recognition_review({},authorization='Bearer wrong')
@@ -51,7 +60,7 @@ class IntegrationTests(unittest.TestCase):
     def test_original_crop_bytes_retained(self):
         from test_dahua_events import snapshot
         from plate_image import extract_plate_image
-        raw=snapshot(); _,crop=extract_plate_image(raw)
+        raw=snapshot(); crop=extract_plate_image(raw)
         self.assertTrue(raw.endswith(crop))
 
 if __name__=='__main__':unittest.main()
@@ -66,6 +75,26 @@ def stalled_worker(pipe, config):
 
 
 class SupervisorTests(unittest.TestCase):
+    def test_broken_worker_connection_retries_the_same_job(self):
+        service = RecognitionService()
+        result = {'normalized_text': 'C88380'}
+
+        def launch():
+            service.state['ready'] = True
+            return True
+
+        with (
+            patch.object(service, '_launch', side_effect=launch) as restart,
+            patch.object(service, '_request', side_effect=[BrokenPipeError(), result]) as request,
+        ):
+            try:
+                response = service.submit(plate(), frame_id='gate-test').result(timeout=3)
+            finally:
+                service.close()
+        self.assertEqual(response['normalized_text'], 'C88380')
+        self.assertEqual(restart.call_count, 2)
+        self.assertIs(request.call_args_list[0].args[0], request.call_args_list[1].args[0])
+
     def test_hard_timeout_terminates_worker_and_cleanup(self):
         service=RecognitionService(Config(max_processing_time_ms=50),worker_target=stalled_worker).start()
         try:
@@ -85,12 +114,15 @@ class SupervisorTests(unittest.TestCase):
 class HTTPTests(unittest.TestCase):
     def test_http_contracts_and_no_camera_network(self):
         from fastapi.testclient import TestClient
-        from types import SimpleNamespace
-        fake=SimpleNamespace(predict=lambda im:[SimpleNamespace(ocr=SimpleNamespace(text='A123',confidence=.9))])
-        with patch('app.upgraded_enabled',return_value=False),patch('dahua_events.configurations',return_value=[]),patch('app.get_alpr',return_value=fake):
+        future = Future()
+        future.set_result({'normalized_text': 'A123', 'overall_confidence': None})
+        service = Mock(config=Config())
+        service.status.return_value = {'enabled': True, 'ready': True}
+        service.submit.return_value = future
+        with patch('app.get_service', return_value=service), patch('dahua_events.configurations', return_value=[]):
             with TestClient(app.app) as client:
                 self.assertEqual(client.get('/').status_code,200)
-                self.assertEqual(client.get('/api/recognition-status').json(),{'enabled':False})
+                self.assertEqual(client.get('/api/recognition-status').json(),{'enabled': True, 'ready': True})
                 payload=client.get('/api/captures').json()
                 self.assertTrue({'mode','online','cameras','items'}<=payload.keys())
                 _,data=cv2.imencode('.png',plate())
@@ -98,3 +130,5 @@ class HTTPTests(unittest.TestCase):
                 self.assertEqual(response.status_code,200)
                 self.assertEqual(response.json()['plates'][0]['text'],'A123')
                 self.assertEqual(client.post('/api/recognize',files={'file':('bad',b'bad','text/plain')}).status_code,400)
+        service.start.assert_called_once()
+        service.close.assert_called_once()

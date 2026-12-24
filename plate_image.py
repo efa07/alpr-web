@@ -8,8 +8,8 @@ from statistics import median
 from PIL import Image
 
 
-def extract_plate_image(snapshot: bytes) -> tuple[str, bytes] | None:
-    """Return the camera's plate number and straightened crop, never the scene."""
+def extract_plate_image(snapshot: bytes) -> bytes | None:
+    """Return the embedded crop without decoding the camera's plate text."""
     try:
         with Image.open(BytesIO(snapshot), formats=["JPEG"]) as scene:
             # This firmware uses a 2044-byte binary JPEG comment. Offsets are
@@ -23,9 +23,8 @@ def extract_plate_image(snapshot: bytes) -> tuple[str, bytes] | None:
             if metadata is None:
                 return None
 
-            plate = metadata[20:40].split(b"\0", 1)[0].decode("ascii").strip()
             offset, length = struct.unpack_from("<II", metadata, 368)
-            if not plate or offset < 2 or not 0 < length <= len(snapshot) - offset:
+            if offset < 2 or not 0 < length <= len(snapshot) - offset:
                 return None
             if snapshot[offset - 2:offset] != b"\xff\xd9":
                 return None
@@ -37,7 +36,7 @@ def extract_plate_image(snapshot: bytes) -> tuple[str, bytes] | None:
                 if image.width > scene.width // 2 or image.height > scene.height // 2:
                     return None
                 image.load()
-                return plate, crop  # Preserve original compressed bytes; rectify only as an OCR variant.
+                return crop  # Preserve original compressed bytes; rectify only as an OCR variant.
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
         # Incomplete frames or a different camera format must not save a scene.
         return None

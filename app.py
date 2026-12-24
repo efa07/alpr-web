@@ -1,19 +1,18 @@
+import logging
 import time
 import os
 import sqlite3
-import threading
 from contextlib import asynccontextmanager
-from statistics import mean
 from concurrent.futures import TimeoutError
-from anpr.service import enabled as upgraded_enabled, get_service
+from anpr.service import get_service
 from anpr.recognition.imaging import crop_plate
 
 import camera
 import dahua_events
 import trigger
+from visits import GATE_REPEAT_SECONDS
 import cv2
 import numpy as np
-from fast_alpr import ALPR
 from fastapi import Body, FastAPI, File, HTTPException, UploadFile, Header
 from fastapi.responses import FileResponse, StreamingResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -22,56 +21,38 @@ MODE = os.getenv('CAPTURE_MODE', 'events')
 if MODE not in ('events', 'rtsp'):
     raise ValueError('CAPTURE_MODE must be events or rtsp')
 listeners = []
-alpr = None
-ocr_lock = threading.Lock()
-
-
-def get_alpr():
-    global alpr
-    if alpr is None:
-        alpr = ALPR(detector_model="yolo-v9-t-384-license-plate-end2end",
-                    ocr_model="cct-xs-v2-global-model")
-    return alpr
+log = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app):
-    if upgraded_enabled():
-        get_service().start()
-    if MODE == 'events':
-        listeners.extend(dahua_events.AnprListener(c) for c in dahua_events.configurations())
-        for listener in listeners:
-            listener.start()
-    else:
-        if upgraded_enabled():
-            from anpr.rtsp import RTSPRecognition
-            camera.start(RTSPRecognition())
-        else:
-            camera.start(get_alpr())
+    service = get_service()
+    stop_rtsp = None
+    service.start()
     try:
+        if MODE == 'events':
+            for config in dahua_events.configurations():
+                listener = dahua_events.AnprListener(config)
+                listener.start()
+                listeners.append(listener)
+        elif camera.camera_url():
+            from anpr.rtsp import RTSPRecognition
+            stop_rtsp = camera.start(RTSPRecognition())
         yield
     finally:
+        if stop_rtsp:
+            stop_rtsp()
         for listener in listeners:
             listener.stop()
         for listener in listeners:
             listener.join(timeout=.2)
         listeners.clear()
-        if upgraded_enabled():
-            get_service().close()
+        service.close()
 
 
 app = FastAPI(lifespan=lifespan)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 app.mount("/captures", StaticFiles(directory=camera.DIR), name="captures")
-
-
-def to_plate(ocr):
-    if ocr is None or not ocr.text:
-        return None
-    conf = ocr.confidence
-    if isinstance(conf, list):  # some versions return one score per character
-        conf = mean(conf) if conf else 0.0
-    return {"text": ocr.text, "confidence": float(conf)}
 
 
 @app.get("/")
@@ -83,9 +64,45 @@ def index():
 def captures():
     items = camera.recent(100) + dahua_events.recent(100)
     items.sort(key=lambda item: item['time'], reverse=True)
+    items = items[:100]
+    gate_reads = [item for item in items if item.get('direction') in ('entry', 'exit')]
+    details = {}
+    if gate_reads:
+        try:
+            details = dahua_events.visit_store().capture_details([item['id'] for item in gate_reads])
+        except (OSError, sqlite3.Error):
+            log.exception('Could not load visit details for recent gate captures')
+        else:
+            for item in gate_reads:
+                detail = details.get(item['id'])
+                if not detail:
+                    continue
+                item.update(plate=detail['plate'], visit_match_eligible=True)
+                if detail['stay_seconds'] is not None:
+                    item['stay_seconds'] = detail['stay_seconds']
+                if detail['verified_plate']:
+                    item.update(plate=detail['verified_plate'], recognition='operator_verified', visit_match_eligible=True)
+                if detail['photo_revision'] is not None:
+                    item['photo_revision'] = detail['photo_revision']
+    confirmed = []
+    last_by_plate = {}
+    for item in reversed(items):
+        direction = item.get('direction')
+        if direction in ('entry', 'exit'):
+            detail = details.get(item['id'])
+            if not detail:
+                continue
+            plate = item['plate']
+            gate = (item.get('camera_id') or item.get('camera_name'), direction)
+            seen_at = detail['seen_at']
+            previous = last_by_plate.get(plate)
+            last_by_plate[plate] = (gate, seen_at)
+            if previous and previous[0] == gate and 0 <= seen_at - previous[1] <= GATE_REPEAT_SECONDS:
+                continue
+        confirmed.append(item)
     statuses = [listener.status for listener in listeners]
     return {"mode": MODE, "online": any(c['online'] for c in statuses) if MODE == 'events' else camera.state['online'],
-            "cameras": statuses, "items": items[:100]}
+            "cameras": statuses, "items": confirmed[::-1]}
 
 
 @app.get("/api/visits")
@@ -158,26 +175,15 @@ def recognize(file: UploadFile = File(...), cropped: bool | None = None):
     if frame is None:
         raise HTTPException(400, "That file isn't a readable image. Try a JPG or PNG.")
 
-    if upgraded_enabled():
-        return recognize_upgraded(frame, cropped)
-
-    with ocr_lock:
-        engine = get_alpr()
-        plates = [p for r in engine.predict(frame) if (p := to_plate(r.ocr))]
-        if plates:
-            return {"plates": plates, "full_image": False}
-
-        # Tight crops may have no detectable plate inside them.
-        p = to_plate(engine.ocr.predict(frame))
-        return {"plates": [p] if p else [], "full_image": True}
+    return recognize_image(frame, cropped)
 
 
 @app.get('/api/recognition-status')
 def recognition_status():
-    return get_service().status() if upgraded_enabled() else {'enabled': False}
+    return get_service().status()
 
 
-def recognize_upgraded(frame, cropped=None):
+def recognize_image(frame, cropped=None):
     service = get_service()
     if not service.status()['ready']:
         service.start()
@@ -189,12 +195,11 @@ def recognize_upgraded(frame, cropped=None):
     is_crop = cropped if cropped is not None else frame.shape[0] <= 512 and frame.shape[1] <= 1024
     crops = [(frame, None)] if is_crop else []
     if not is_crop:
-        with ocr_lock:
-            try:
-                detector = get_detector()
-                detections = detector.predict(frame)
-            except (FileNotFoundError, ValueError, RuntimeError) as exc:
-                raise HTTPException(503, 'Plate detector unavailable; submit a cropped plate with cropped=true')
+        from anpr.detector import detect_plates
+        try:
+            detections = detect_plates(frame)
+        except (FileNotFoundError, ValueError, RuntimeError) as exc:
+            raise HTTPException(503, 'Plate detector unavailable; submit a cropped plate with cropped=true') from exc
         for d in sorted(detections, key=lambda d: d.confidence, reverse=True)[:5]:
             b = d.bounding_box
             try: crops.append(crop_plate(frame, (b.x1,b.y1,b.x2,b.y2), service.config.padding))
@@ -220,16 +225,6 @@ def recognize_upgraded(frame, cropped=None):
     return {'plates': plates, 'full_image': is_crop, 'recognitions': details}
 
 
-_detector = None
-
-def get_detector():
-    global _detector
-    if _detector is None:
-        from anpr.detector import local_detector
-        _detector = local_detector()
-    return _detector
-
-
 @app.post('/api/recognition-review')
 def recognition_review(payload: dict = Body(...), authorization: str | None = Header(default=None)):
     import secrets
@@ -240,12 +235,17 @@ def recognition_review(payload: dict = Body(...), authorization: str | None = He
     if not authorization or not secrets.compare_digest(authorization, 'Bearer ' + token):
         raise HTTPException(401, 'Operator credentials required')
     try:
-        return save_feedback(camera.DIR, payload.get('capture_id', ''), payload.get('text', ''),
-                             payload.get('error_category', 'other'), 'authorized-local-operator')
+        return save_feedback(
+            camera.DIR, payload.get('capture_id', ''), payload.get('text', ''),
+            payload.get('error_category', 'other'), 'authorized-local-operator',
+            on_gate_correction=dahua_events.visit_store().correct,
+        )
     except (ValueError, TypeError) as exc:
         raise HTTPException(400, str(exc))
     except FileNotFoundError as exc:
         raise HTTPException(404, str(exc))
+    except (OSError, sqlite3.Error) as exc:
+        raise HTTPException(503, 'Could not save the correction to the visit history') from exc
 
 
 @app.get('/api/plate-preview/{capture_id}')

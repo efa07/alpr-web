@@ -45,18 +45,12 @@ def evaluate(args):
     pipeline=RecognitionPipeline(config,manager=manager)
     engine=None
     if args.engine=='paddle-adaptive': pipeline.primary=PaddleEngine(manager)
-    if args.engine=='legacy':
-        from fast_alpr.default_ocr import DefaultOCR
-        import onnxruntime as ort
-        entry=manager.entry('legacy'); opts=ort.SessionOptions(); opts.intra_op_num_threads=1; opts.inter_op_num_threads=1
-        engine=DefaultOCR(model_path=ROOT/entry['model'],config_path=ROOT/entry['config'],device='cpu',
-                          providers=['CPUExecutionProvider'],sess_options=opts)
-    elif args.engine=='fastplate': engine=FastPlateEngine(manager)
+    if args.engine=='fastplate': engine=FastPlateEngine(manager)
     elif args.engine=='paddle': engine=PaddleEngine(manager)
     warm=np.full((64,128,3),127,np.uint8)
     # Warm actual engines, independently from per-image measurements.
     if engine:
-        engine.predict(warm) if args.engine=='legacy' else engine.recognize(warm)
+        engine.recognize(warm)
     else:
         for e in [pipeline.primary]+([pipeline.secondary] if config.secondary_enabled else []):
             try: e.recognize(warm)
@@ -70,7 +64,7 @@ def evaluate(args):
             try:
                 if frame is None: raise ValueError('Cannot decode image')
                 if engine:
-                    pred=engine.predict(frame) if args.engine=='legacy' else engine.recognize(frame)
+                    pred=engine.recognize(frame)
                     text=pred.text; metadata={'status':'NEEDS_REVIEW','errors':[],'registration_number':None}
                 else:
                     res=pipeline.recognize(frame); text=res.normalized_text; metadata=res.to_dict()
@@ -126,7 +120,7 @@ def evaluate(args):
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--input',type=Path,default=Path('captures'))
     p.add_argument('--glob',default='*-plate.jpg');p.add_argument('--labels',type=Path);p.add_argument('--output',type=Path,default=Path('reports/benchmark'))
-    p.add_argument('--engine',choices=['legacy','fastplate','paddle','adaptive','paddle-adaptive','combined'],default='combined')
+    p.add_argument('--engine',choices=['fastplate','paddle','adaptive','paddle-adaptive','combined'],default='combined')
     p.add_argument('--mode',choices=['fast','balanced','accuracy'],default='balanced')
     p.add_argument('--super-resolution',action='store_true');p.add_argument('--budget',type=int,default=1000)
     p.add_argument('--repeat',type=int,default=1);p.add_argument('--limit',type=int)

@@ -4,7 +4,7 @@
 
 The application is a small Python 3.12/FastAPI service with a vanilla JavaScript frontend. There is no relational database, authentication framework, registered-vehicle database, access-control decision, or barrier-control integration in this repository. Durable records are JSON files under `captures/events` and RTSP JSONL records. No database migration was needed.
 
-Six configured Dahua HTTP event listeners decode camera event text, match snapshots by **camera plus full camera-reported plate identity**, deduplicate for 15 seconds, and write dedicated plate JPEGs. Snapshot matching expires after ten seconds. The old default event path never invokes local OCR. Its displayed digits are camera predictions, not evaluated OCR ground truth.
+Six configured Dahua HTTP listeners receive vehicle events and embedded plate crops. Image association uses an event ID when available or an unambiguous short pairing window on one stream. A dedicated gate can also fetch a fresh snapshot as a separate observation. The listeners ignore camera plate text, deduplicate identical crop bytes briefly, and send saved plate pixels to the local OCR worker.
 
 The alternative RTSP path reads a latest-frame buffer, detects with YOLOv9-t-384, performs FastPlateOCR XS inference, selects the largest detection, and accumulates short-lived votes before line crossing or automatic capture. Existing geometry, capture-line endpoints, camera authentication and movement direction remain intact. The upload endpoint runs detection then OCR, falling back to whole-image OCR. The original engine already reused models; per-request model construction was **not** the root cause here.
 
@@ -20,7 +20,7 @@ Observed weaknesses:
 
 ## Implemented flow
 
-`anpr.json`/`ANPR_ENABLED` controls the new path. It remains opt-in until local validation. Original bytes and camera identities are retained. Local results are additive `local_recognition` metadata; uncertain readings never replace camera identities or grant physical access.
+The local OCR worker starts with the application. Its settings come from `anpr.json`. Dahua camera text is ignored and the original image is retained. Only high-scoring local serial crops participate in the separate local visit database.
 
 HTTP events enqueue decoded plate crops and immediately resume listening. One persistent CPU inference process serves all cameras through a bounded supervisor queue. Models warm once; runtime loads only checksum-verified local files. A native inference overrun terminates and restarts the worker. Queue age, overflow and failures are visible in metadata/status. The process is deliberately isolated for a hard deadline; it is not a network microservice.
 

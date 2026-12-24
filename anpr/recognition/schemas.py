@@ -41,6 +41,7 @@ class RecognitionResult:
     errors: list[str] = field(default_factory=list)
     processing_time_ms: float = 0.
     supporting_frames: int = 0
+    selected_frame_id: str | None = None
     budget_exceeded: bool = False
 
     def to_dict(self):

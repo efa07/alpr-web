@@ -1,6 +1,6 @@
 # Installation and offline operation
 
-The inspected host is Zorin OS 18.2 (Ubuntu noble/Debian family), Python 3.12.3, i7-6500U, 2 physical cores/4 threads, 11,851 MiB RAM. Tesseract 5.3.4 and `amh` data were already installed. The application remains CPU-only. The upgraded environment is `.venv-anpr`; the original tracked `.venv` was restored for rollback.
+The inspected host is Zorin OS 18.2 (Ubuntu noble/Debian family), Python 3.12.3, i7-6500U, 2 physical cores/4 threads, 11,851 MiB RAM. Tesseract 5.3.4 and `amh` data were already installed. The application remains CPU-only. The runtime environment is `.venv-anpr`.
 
 Run from the repository directory:
 
@@ -8,11 +8,10 @@ Run from the repository directory:
 sudo apt update
 sudo apt install python3-venv libgl1 libglib2.0-0 tesseract-ocr tesseract-ocr-amh
 ./setup.sh
-.venv-anpr/bin/python -m pip install -r requirements-ocr-secondary.txt
 .venv-anpr/bin/python -m pip check
 ```
 
-`requirements.txt` pins the minimal runtime; `requirements-ocr-secondary.txt` adds CPU PaddleOCR/PaddlePaddle. `requirements-lock.txt` records the tested complete environment. Do not install CUDA or `paddlepaddle-gpu`. PaddleX requires `opencv-contrib-python==4.10.0.84`; only one OpenCV wheel should own `cv2`. Do not combine it with `opencv-python-headless` in the new environment. The original `.venv` is untouched by these commands.
+`requirements.txt` pins the minimal runtime; `requirements-ocr-secondary.txt` adds CPU PaddleOCR/PaddlePaddle. `requirements-lock.txt` records the tested complete environment. Do not install CUDA or `paddlepaddle-gpu`. PaddleX requires `opencv-contrib-python==4.10.0.84`; only one OpenCV wheel should own `cv2`. Do not combine it with `opencv-python-headless` in the new environment. The setup script installs both dependency sets and verifies the current models.
 
 Models are already provisioned locally on this workstation. On a fresh deployment with the checked-in manifest:
 
@@ -32,13 +31,13 @@ If reusing an existing FastPlateOCR cache:
 
 Do not repin hashes merely to bypass a mismatch. Investigate the source or intentional model replacement. `offline_smoke.py` prohibits outbound socket connections while exercising FastPlateOCR, Paddle, the existing detector, Amharic and blank-image rejection.
 
-Run the existing application with the upgrade enabled:
+Run the application:
 
 ```bash
-ANPR_ENABLED=1 ./run.sh
+./run.sh
 ```
 
-Default binding remains `127.0.0.1:8000`; camera configuration still comes from `camera.env` and `cameras.json`. No running production process was restarted during implementation. The shipped feature flag remains off pending camera-image validation. Initial warm-up is visible at `/api/recognition-status`; uploads receive HTTP 503 until ready. Use a second port for evaluation if the existing server is already running: `PORT=8001 ANPR_ENABLED=1 ./run.sh` (this also starts configured listeners, so avoid running two capture instances against the same capture directory).
+Default binding remains `127.0.0.1:8000`; camera configuration still comes from `camera.env` and `cameras.json`. Initial warm-up is visible at `/api/recognition-status`; uploads receive HTTP 503 until ready. Use a second port for evaluation if the existing server is already running: `PORT=8001 ./run.sh` (this also starts configured listeners, so avoid running two capture instances against the same capture directory).
 
 Single crop or folder (JSON lines output):
 
@@ -57,7 +56,6 @@ Verification and benchmarks:
 .venv-anpr/bin/python -m unittest discover -v
 .venv-anpr/bin/python scripts/offline_smoke.py
 .venv-anpr/bin/python scripts/stress_ocr.py --events 300
-.venv-anpr/bin/python scripts/benchmark_ocr.py --engine legacy --input dataset/benchmark-crops --output reports/legacy
 .venv-anpr/bin/python scripts/benchmark_ocr.py --engine combined --input dataset/benchmark-crops --output reports/combined
 .venv-anpr/bin/python scripts/benchmark_ocr.py --labels dataset/annotations/test.csv --engine combined --output reports/labeled-test
 .venv-anpr/bin/python scripts/benchmark_restoration.py dataset/benchmark-crops

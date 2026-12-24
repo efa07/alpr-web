@@ -1,5 +1,5 @@
 """Prove installed inference can operate with outbound socket connections prohibited."""
-import json,socket,sys,time
+import argparse,json,socket,sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 
@@ -15,7 +15,16 @@ from anpr.detector import local_detector
 
 if __name__=='__main__':
     cv2.setNumThreads(1)
-    image=cv2.imread(str(next(Path('captures').glob('*-plate.jpg'))))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('image', type=Path, nargs='?', help='Optional plate photo')
+    args = parser.parse_args()
+    if args.image:
+        image = cv2.imread(str(args.image))
+        if image is None:
+            parser.error(f'Could not load {args.image}')
+    else:
+        image = np.full((64, 180, 3), 220, np.uint8)
+        cv2.putText(image, 'A01234', (8, 50), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (25,)*3, 3)
     pipeline=RecognitionPipeline(Config())
     primary=pipeline.primary.recognize(image)
     secondary=pipeline.secondary.recognize(image)

@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 from anpr.config import Config
 from anpr.recognition.imaging import crop_plate,ImageQualityAnalyzer,AdaptiveImageEnhancer
-from anpr.recognition.schemas import OCRResult
+from anpr.recognition.schemas import OCRResult, RecognitionResult
 from anpr.recognition.validation import EthiopianValidator,normalize
 from anpr.recognition.pipeline import RecognitionPipeline
 from anpr.recognition.consensus import FrameSelector,FrameObservation,MultiFrameConsensus
@@ -114,7 +114,7 @@ class PipelineTests(unittest.TestCase):
         result=fusion.fuse(obs,{'quality_score':.9})
         self.assertEqual(result.supporting_frames,1);self.assertEqual(result.status,'NEEDS_REVIEW')
     def test_config_rejects_invalid(self):
-        for kwargs in [dict(mode='gpu'),dict(inference_threads=100),dict(max_variants=-1),dict(enabled='false')]:
+        for kwargs in [dict(mode='gpu'),dict(inference_threads=100),dict(max_variants=-1),dict(preprocessing_enabled='false')]:
             with self.assertRaises(ValueError): Config(**kwargs)
     def test_manifest_tampering_and_failure_cache(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -159,6 +159,58 @@ class RegistrationCropTests(unittest.TestCase):
 
 
 class ConsensusTests(unittest.TestCase):
+    def test_fused_read_selects_the_clearer_supporting_frame(self):
+        pipeline = RecognitionPipeline(Config(), primary=Fake(), secondary=Fake())
+        frames = [FrameObservation(frame_id, 0, plate(), {}) for frame_id in ('blurred', 'clear')]
+        with patch.object(pipeline, 'recognize', side_effect=[
+            RecognitionResult(
+                registration_crop_read={'text': 'A17313', 'confidence': confidence},
+                preprocessing={'segmentation_confidence': .91},
+                quality={'quality_score': clarity},
+            )
+            for confidence, clarity in [(0.999, 0.52), (0.98, 0.83)]
+        ]):
+            result = MultiFrameConsensus(pipeline).recognize(frames)
+        self.assertEqual(result.selected_frame_id, 'clear')
+        self.assertTrue(result.registration_crop_read['frame_agreement'])
+        self.assertTrue(result.registration_crop_read['early_agreement'])
+
+    def test_repeated_serial_wins_over_a_single_extra_edge_glyph(self):
+        from anpr.integration import local_read
+
+        pipeline = RecognitionPipeline(Config(), primary=Fake(), secondary=Fake())
+        frames = [FrameObservation(str(i), 0, plate(), {}) for i in range(3)]
+        for glyphs, eligible in ((5, True), (7, False)):
+            with self.subTest(glyphs=glyphs), patch.object(pipeline, 'recognize', side_effect=[
+                RecognitionResult(
+                    registration_crop_read={'text': text, 'confidence': .99, 'glyph_count': count},
+                    preprocessing={'segmentation_confidence': .90},
+                )
+                for text, count in [('2A17313', glyphs), ('A17313', 4), ('A17313', 5)]
+            ]):
+                result = MultiFrameConsensus(pipeline).recognize(frames)
+                self.assertEqual(local_read(result.to_dict()), ('A17313', eligible))
+                self.assertNotEqual(result.selected_frame_id, '0')
+            self.assertFalse(result.registration_crop_read['early_agreement'])
+
+    def test_gate_serial_requires_agreement_and_rejects_a_strong_conflict(self):
+        from anpr.integration import local_read
+
+        pipeline = RecognitionPipeline(Config(), primary=Fake(), secondary=Fake())
+        frames = [FrameObservation(str(i), 0, plate(), {}) for i in range(3)]
+        for readings, eligible in [
+            ([('B80829', .98), ('B80829', .85), ('B80822', .83)], True),
+            ([('B80829', .98), ('B80829', .85), ('B80822', .97)], False),
+            ([('B80829', .98), ('BB0829', .82), ('B80822', .83)], False),
+        ]:
+            with self.subTest(readings=readings), patch.object(pipeline, 'recognize', side_effect=[
+                RecognitionResult(registration_crop_read={'text': text, 'confidence': confidence},
+                                  preprocessing={'segmentation_confidence': .9})
+                for text, confidence in readings
+            ]):
+                result = MultiFrameConsensus(pipeline).recognize(frames)
+                self.assertEqual(local_read(result.to_dict()), ('B80829', eligible))
+
     def test_camera_vehicle_and_frame_isolation(self):
         selector=FrameSelector(Config(max_tracks=2))
         q={'quality_score':.8}

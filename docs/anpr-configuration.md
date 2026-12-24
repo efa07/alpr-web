@@ -1,6 +1,6 @@
 # Configuration
 
-`anpr.json` is read through `ANPR_CONFIG` or its repository default. Set `ANPR_ENABLED=1` to enable the upgrade; `ANPR_ENABLED=0` restores legacy behavior. Restart after changing models, global thread counts or mode. Per-camera keys under `cameras` use IDs from `cameras.json`; RTSP uses `rtsp`.
+`anpr.json` is read through `ANPR_CONFIG` or its repository default. Start the application with `./run.sh`. The local OCR worker starts automatically. Restart after changing models, global thread counts or mode. Per-camera keys under `cameras` use IDs from `cameras.json`; RTSP uses `rtsp`.
 
 Recommended for the inspected i7-6500U, two physical cores/four threads, 11.6 GiB RAM:
 

@@ -4,7 +4,7 @@ These runs used the same frozen set of local, unlabelled camera crops. Latency c
 
 | Engine | Crops | Mean (ms) | P95 (ms) | Peak RSS (MiB) |
 |---|---:|---:|---:|---:|
-| legacy | 41 | 6.2 | 8.7 | 116.4 |
+| Historical XS baseline | 41 | 6.2 | 8.7 | 116.4 |
 | fastplate | 41 | 52.2 | 59.5 | 124.9 |
 | paddle | 41 | 102.8 | 115.1 | 428.9 |
 | adaptive | 41 | 59.8 | 100.2 | 133.3 |

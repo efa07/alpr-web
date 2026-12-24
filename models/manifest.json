@@ -34,40 +34,6 @@
         }
       ]
     },
-    "legacy": {
-      "name": "cct-xs-v2-global-model",
-      "version": "v2",
-      "source": [
-        "https://github.com/ankandrew/cnn-ocr-lp/releases/download/arg-plates/cct_xs_v2_global.onnx",
-        "https://github.com/ankandrew/cnn-ocr-lp/releases/download/arg-plates/cct_xs_v2_global_plate_config.yaml"
-      ],
-      "license": "MIT (upstream repository; verify weight provenance)",
-      "integrity_provenance": "SHA256 pinned from pre-existing local cache; not an upstream signed checksum",
-      "model": "models/cct-xs-v2-global-model/cct_xs_v2_global.onnx",
-      "config": "models/cct-xs-v2-global-model/cct_xs_v2_global_plate_config.yaml",
-      "provider": "CPUExecutionProvider",
-      "supported_characters": "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_",
-      "max_length": 10,
-      "input_dimensions": [
-        null,
-        64,
-        128,
-        3
-      ],
-      "output_format": "per-slot character probabilities plus non-Ethiopian region head",
-      "files": [
-        {
-          "path": "models/cct-xs-v2-global-model/cct_xs_v2_global.onnx",
-          "sha256": "8031afb5fdc6b4d80462c9d542f1284ebd2cfddf5dbacd62609848d7e2855f44",
-          "source": "https://github.com/ankandrew/cnn-ocr-lp/releases/download/arg-plates/cct_xs_v2_global.onnx"
-        },
-        {
-          "path": "models/cct-xs-v2-global-model/cct_xs_v2_global_plate_config.yaml",
-          "sha256": "0335c74a305173bb6f393efed0fde03cadeaa0b649ed8e19f431016d8232d0a6",
-          "source": "https://github.com/ankandrew/cnn-ocr-lp/releases/download/arg-plates/cct_xs_v2_global_plate_config.yaml"
-        }
-      ]
-    },
     "detector": {
       "name": "yolo-v9-t-384-license-plate-end2end",
       "version": "cached-existing",

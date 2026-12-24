@@ -7,7 +7,6 @@ ROOT = Path(__file__).resolve().parent.parent
 
 @dataclass(frozen=True)
 class Config:
-    enabled: bool = False
     mode: str = 'balanced'
     inference_threads: int = 1
     max_queue_size: int = 20
@@ -75,8 +74,7 @@ def load_config(camera_id=None):
     overrides = data.pop('cameras', {})
     if camera_id:
         data.update(overrides.get(camera_id, {}))
-    if 'ANPR_ENABLED' in os.environ:
-        data['enabled'] = os.environ['ANPR_ENABLED'].lower() in ('1', 'true', 'yes')
+    data.pop('enabled', None)  # Allow existing configuration files during migration.
     return Config(**data)
 
 
@@ -86,5 +84,5 @@ def camera_config(base, camera_id):
     path = Path(os.getenv('ANPR_CONFIG', str(ROOT / 'anpr.json')))
     data = json.loads(path.read_text()) if path.exists() else {}
     override = data.get('cameras', {}).get(camera_id, {})
-    shared = {'primary_model', 'model_manifest', 'inference_threads', 'max_queue_size'}
+    shared = {'enabled', 'primary_model', 'model_manifest', 'inference_threads', 'max_queue_size'}
     return replace(base, **{key: value for key, value in override.items() if key not in shared})
