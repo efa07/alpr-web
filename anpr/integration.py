@@ -61,7 +61,7 @@ def enrich_capture(row, crop_bytes, root, *, ranked_crops=(), on_selected=None,
             return
         if on_early_ready:
             agreement = (result.get('registration_crop_read') or {}).get('early_agreement')
-            if not eligible or not agreement or not on_early_ready():
+            if not eligible or not agreement:
                 on_rejected()
                 return
         if on_rejected and not eligible:
@@ -74,13 +74,21 @@ def enrich_capture(row, crop_bytes, root, *, ranked_crops=(), on_selected=None,
         if on_selected:
             selected, frame = next(
                 ((crop, frame) for crop, frame in ranked_crops if frame.frame_id == result.get('selected_frame_id')),
-                ranked_crops[0],
+                ranked_crops[0] if len(ranked_crops) == 1 else (None, None),
             )
+            if frame is None:
+                on_rejected()
+                return
+            if on_early_ready and not on_early_ready():
+                on_rejected()
+                return
             on_selected(selected, result, text, frame.quality['quality_score'])
         else:
             temp = dest.with_suffix('.tmp')
             temp.write_text(json.dumps(result, ensure_ascii=False))
             temp.replace(dest)
+            from visits import VisitStore
+            VisitStore.for_captures(Path(root)).save_other(read_metadata(row.copy(), root))
 
     if len(ranked_crops) > 1:
         image = [frame for _, frame in ranked_crops]

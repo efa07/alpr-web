@@ -328,6 +328,7 @@ class EventTests(unittest.TestCase):
             early.set_result({'normalized_text': 'A17313'})
             self.assertEqual(worker.submit.call_count, 2)
             final.set_result({
+                'selected_frame_id': worker.submit.call_args.args[0][0].frame_id,
                 'registration_crop_read': {'text': 'A17313', 'confidence': .99, 'frame_agreement': True},
                 'preprocessing': {'segmentation_confidence': .90},
             })

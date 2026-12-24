@@ -10,7 +10,6 @@ from anpr.recognition.imaging import crop_plate
 import camera
 import dahua_events
 import trigger
-from visits import GATE_REPEAT_SECONDS
 import cv2
 import numpy as np
 from fastapi import Body, FastAPI, File, HTTPException, UploadFile, Header
@@ -62,47 +61,13 @@ def index():
 
 @app.get("/api/captures")
 def captures():
-    items = camera.recent(100) + dahua_events.recent(100)
-    items.sort(key=lambda item: item['time'], reverse=True)
-    items = items[:100]
-    gate_reads = [item for item in items if item.get('direction') in ('entry', 'exit')]
-    details = {}
-    if gate_reads:
-        try:
-            details = dahua_events.visit_store().capture_details([item['id'] for item in gate_reads])
-        except (OSError, sqlite3.Error):
-            log.exception('Could not load visit details for recent gate captures')
-        else:
-            for item in gate_reads:
-                detail = details.get(item['id'])
-                if not detail:
-                    continue
-                item.update(plate=detail['plate'], visit_match_eligible=True)
-                if detail['stay_seconds'] is not None:
-                    item['stay_seconds'] = detail['stay_seconds']
-                if detail['verified_plate']:
-                    item.update(plate=detail['verified_plate'], recognition='operator_verified', visit_match_eligible=True)
-                if detail['photo_revision'] is not None:
-                    item['photo_revision'] = detail['photo_revision']
-    confirmed = []
-    last_by_plate = {}
-    for item in reversed(items):
-        direction = item.get('direction')
-        if direction in ('entry', 'exit'):
-            detail = details.get(item['id'])
-            if not detail:
-                continue
-            plate = item['plate']
-            gate = (item.get('camera_id') or item.get('camera_name'), direction)
-            seen_at = detail['seen_at']
-            previous = last_by_plate.get(plate)
-            last_by_plate[plate] = (gate, seen_at)
-            if previous and previous[0] == gate and 0 <= seen_at - previous[1] <= GATE_REPEAT_SECONDS:
-                continue
-        confirmed.append(item)
+    try:
+        items = dahua_events.visit_store().activity()
+    except (OSError, sqlite3.Error) as exc:
+        raise HTTPException(503, "Capture database unavailable.") from exc
     statuses = [listener.status for listener in listeners]
     return {"mode": MODE, "online": any(c['online'] for c in statuses) if MODE == 'events' else camera.state['online'],
-            "cameras": statuses, "items": confirmed[::-1]}
+            "cameras": statuses, "items": items}
 
 
 @app.get("/api/visits")

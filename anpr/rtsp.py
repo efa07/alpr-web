@@ -9,6 +9,8 @@ from .service import get_service
 from .recognition.consensus import FrameObservation, FrameSelector, same_plate_track
 from .recognition.imaging import ImageQualityAnalyzer,crop_plate
 import trigger
+from visits import VisitStore
+from .integration import read_metadata
 
 
 class RTSPRecognition:
@@ -59,11 +61,15 @@ class RTSPRecognition:
         row={'plate':'','id':stamp,'confidence':None,'trigger':'line' if line else 'automatic',
              'recognition':'local_pending','time':time.strftime('%Y-%m-%d %H:%M:%S')}
         with (root/'captures.jsonl').open('a') as stream: stream.write(json.dumps(row)+'\n')
+        store = VisitStore.for_captures(root)
+        store.save_other(row)
         metadata=root/'recognition';metadata.mkdir(exist_ok=True)
         dest=metadata/(stamp+'.json')
         def finish(future):
             temp=dest.with_suffix('.tmp');temp.write_text(json.dumps(future.result(),ensure_ascii=False));temp.replace(dest)
+            store.save_other(read_metadata(row.copy(), root))
         try: get_service().submit(selected,'rtsp',fid,complete,finish)
         except (RuntimeError,ValueError) as exc:
             from .recognition.schemas import RecognitionResult
             dest.write_text(json.dumps(RecognitionResult(errors=[str(exc)]).to_dict()))
+            store.save_other(read_metadata(row.copy(), root))

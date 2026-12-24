@@ -1,6 +1,7 @@
 
 const $ = id => document.getElementById(id);
 const plateNumber = text => String(text ?? '').normalize('NFC').trim();
+const plateSearchKey = text => plateNumber(text).toUpperCase().replace(/\s+/gu, '');
 let latest = 0;
 let captureLine = null, drawing = false, firstPoint = null, savingLine = false;
 
@@ -145,8 +146,10 @@ for (const type of ['dragover', 'dragleave', 'drop']) {
 
 
 let data = {items:[], cameras:[]};
+let visitData = {visits:[], recent_unmatched:[]};
 let directionFilter = 'all', currentMode = null, selectedCamera = 'all';
-let lastPayload = '', lastCameraPayload = '', stale = false;
+let lastPayload = '', lastCameraPayload = '', lastVisitPayload = '', stale = false;
+const rowsPerPage = 8;
 const cameraIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 7h12v10H4zM16 10l5-3v10l-5-3M7 20h6M10 17v3" stroke-linejoin="round"/><circle cx="10" cy="12" r="2.5"/></svg>';
 function element(tag, cls, text) {
   const el = document.createElement(tag);
@@ -154,9 +157,61 @@ function element(tag, cls, text) {
   if (text !== undefined) el.textContent = text;
   return el;
 }
+
+function createPager(id, render) {
+  const controls = $(id);
+  const previous = controls.querySelector('[data-prev]');
+  const next = controls.querySelector('[data-next]');
+  const select = controls.querySelector('[data-page]');
+  let page = 0;
+  let pageCount = 0;
+
+  function goTo(index) {
+    page = index;
+    render();
+  }
+
+  previous.onclick = () => goTo(page - 1);
+  next.onclick = () => goTo(page + 1);
+  select.onchange = () => goTo(Number(select.value));
+
+  return {
+    reset() { page = 0; },
+    view(items) {
+      const nextCount = Math.max(1, Math.ceil(items.length / rowsPerPage));
+      if (pageCount !== nextCount) {
+        pageCount = nextCount;
+        select.replaceChildren(...Array.from({length: pageCount}, (_, index) => {
+          const option = element('option', '', `Page ${index + 1} of ${pageCount}`);
+          option.value = String(index);
+          return option;
+        }));
+      }
+      page = Math.min(Math.max(0, page), pageCount - 1);
+      select.value = String(page);
+      controls.hidden = pageCount === 1;
+      previous.disabled = page === 0;
+      next.disabled = page === pageCount - 1;
+      const focused = document.activeElement;
+      if (!controls.hidden && (focused === previous || focused === next) && focused.disabled) {
+        select.focus({preventScroll: true});
+      }
+      const start = page * rowsPerPage;
+      const end = Math.min(start + rowsPerPage, items.length);
+      const span = end === start + 1 ? String(end) : `${start + 1}–${end}`;
+      return { rows: items.slice(start, end), range: items.length ? `${span} of ${items.length}` : '' };
+    }
+  };
+}
+
+const activityPager = createPager('activity-pages', renderActivity);
+const visitPager = createPager('visit-pages', renderVisits);
+const unmatchedPager = createPager('unmatched-pages', renderUnmatched);
+
 function cameraName(id, fallback) { return data.cameras.find(c => c.id === id)?.name || fallback || 'Previous camera'; }
 function movement(c) { return c.direction || data.cameras.find(cam => cam.id === c.camera_id)?.direction || ''; }
 function selectCamera(id) {
+  if (selectedCamera !== id) activityPager.reset();
   selectedCamera = id;
   $('camera-filter').value = id;
   document.querySelectorAll('.camera-card').forEach(card => {
@@ -197,7 +252,10 @@ function renderCameras() {
   for (const row of data.items) if (row.camera_id && !cams.has(row.camera_id)) cams.set(row.camera_id,row.camera_name || row.camera_id);
   for (const [id,name] of cams) { const opt = element('option','',name); opt.value = id; options.push(opt); }
   $('camera-filter').replaceChildren(...options);
-  if (selectedCamera !== 'all' && !cams.has(selectedCamera)) selectedCamera = 'all';
+  if (selectedCamera !== 'all' && !cams.has(selectedCamera)) {
+    selectedCamera = 'all';
+    activityPager.reset();
+  }
   $('camera-filter').value = selectedCamera;
   if (focusId) [...document.querySelectorAll('.camera-card')].find(c => c.dataset.cameraId === focusId)?.focus({preventScroll:true});
 }
@@ -226,18 +284,19 @@ function openPhoto(c, filename) {
   $('photo-dialog').showModal();
 }
 function renderActivity() {
-  const query = $('plate-search').value.trim();
+  const query = plateSearchKey($('plate-search').value);
   const items = data.items.filter(c => (selectedCamera === 'all' || c.camera_id === selectedCamera)
     && (directionFilter === 'all' || movement(c) === directionFilter)
-    && (!query || plateNumber(c.plate).includes(query)));
-  $('log').replaceChildren(...items.map(c => {
+    && (!query || plateSearchKey(c.plate).includes(query)));
+  const {rows, range} = activityPager.view(items);
+  $('log').replaceChildren(...rows.map(c => {
     const row = element('tr');
     const digits = plateNumber(c.plate);
     const plate = element('td'); plate.append(element('span',`plate-number${digits ? '' : ' unreadable'}`,digits || 'Unreadable'));
     if (c.recognition === 'local_pending') {
       plate.firstElementChild.textContent = 'Waiting for local OCR';
     }
-    if (c.local_recognition || c.recognition === 'operator_verified') {
+    if (c.local_recognition || c.visit_match_eligible || c.recognition === 'operator_verified') {
       const status = c.recognition === 'operator_verified' ? 'Operator verified'
         : c.visit_match_eligible ? 'Local serial · eligible for visit matching' : 'Local OCR · review required';
       plate.append(element('div', 'location-sub', status));
@@ -269,6 +328,9 @@ function renderActivity() {
     const location = element('td'); location.append(element('div','location-name',cameraName(c.camera_id,c.camera_name)),element('div','location-sub',c.lane ? `Lane ${c.lane}` : 'Local plate reader'));
     const dir = movement(c), move = element('td'); move.append(element('span',`movement ${['entry','exit'].includes(dir) ? dir : ''}`,dir === 'entry' ? '↙ Entry' : dir === 'exit' ? '↗ Exit' : '—'));
     if (dir === 'exit' && Number.isInteger(c.stay_seconds)) {
+      if (c.matched_plate && c.matched_plate !== c.plate) {
+        move.append(element('div', 'location-sub', `Matched entrance · ${c.matched_plate}`));
+      }
       move.append(element('div', 'location-sub', `Parked ${stayDuration(c.stay_seconds)}`));
     }
     const time = element('td'); const match = String(c.time).match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(.*)$/);
@@ -281,11 +343,15 @@ function renderActivity() {
   $('empty-title').textContent = filtered ? 'No matching captures' : 'Waiting for the first vehicle';
   $('empty-text').textContent = filtered ? 'Try another camera, direction, or plate number.' : 'Captures will appear here when a camera detects a plate.';
   $('reset-filters').hidden = !filtered;
-  $('result-count').textContent = `Showing ${items.length} of ${data.items.length} recent captures`;
+  $('result-count').textContent = range ? `Showing ${range} ${filtered ? 'matches' : 'recent captures'}` : '0 captures';
 }
 $('camera-filter').onchange = e => selectCamera(e.target.value);
-$('plate-search').oninput = renderActivity;
+$('plate-search').oninput = () => {
+  activityPager.reset();
+  renderActivity();
+};
 function selectDirection(direction) {
+  if (directionFilter !== direction) activityPager.reset();
   directionFilter = direction;
   document.querySelectorAll('[data-direction]').forEach(button => {
     const selected = button.dataset.direction === direction;
@@ -294,7 +360,7 @@ function selectDirection(direction) {
   renderActivity();
 }
 document.querySelectorAll('[data-direction]').forEach(button => button.onclick = () => selectDirection(button.dataset.direction));
-$('reset-filters').onclick = () => { $('plate-search').value = ''; selectCamera('all'); selectDirection('all'); };
+$('reset-filters').onclick = () => { $('plate-search').value = ''; activityPager.reset(); selectCamera('all'); selectDirection('all'); };
 $('open-reader').onclick = () => $('reader-dialog').showModal();
 $('close-reader').onclick = () => $('reader-dialog').close();
 $('close-photo').onclick = () => $('photo-dialog').close();
@@ -325,28 +391,44 @@ function visitGate(camera, time, filename, plate, captureId) {
   return cell;
 }
 
+function renderVisits() {
+  const {rows, range} = visitPager.view(visitData.visits);
+  $('visit-log').replaceChildren(...rows.map(visit => {
+    const row = element('tr');
+    row.append(element('td', 'plate-number', visit.plate),
+      visitGate(visit.entry_camera, visit.entry_at, visit.entry_photo, visit.plate, visit.entry_capture_id),
+      visitGate(visit.exit_camera, visit.exit_at, visit.exit_photo, visit.plate, visit.exit_capture_id),
+      element('td', '', stayDuration(visit.stay_seconds)));
+    return row;
+  }));
+  $('visit-count').textContent = range ? `Showing ${range} visits · Open visits first` : 'No visits recorded yet.';
+}
+
+function renderUnmatched() {
+  const {rows, range} = unmatchedPager.view(visitData.recent_unmatched);
+  $('unmatched-log').replaceChildren(...rows.map(exit => {
+    const row = element('tr');
+    row.append(element('td', 'plate-number', exit.plate),
+      visitGate(exit.camera, exit.seen_at, exit.photo, exit.plate, exit.capture_id));
+    return row;
+  }));
+  $('unmatched-count').textContent = range ? `Showing ${range} recent unmatched exits` : 'No unmatched exits recorded.';
+}
+
 async function refreshVisits() {
   try {
     const response = await fetch('/api/visits', {signal: AbortSignal.timeout(5000)});
     if (!response.ok) throw new Error('Visit request failed');
     const visits = await response.json();
+    if (!Array.isArray(visits.visits) || !Array.isArray(visits.recent_unmatched)) throw new Error('Invalid visits response');
     $('visit-summary').textContent = `${visits.open} inside · ${visits.matched_exits} matched exits · ${visits.unmatched_exits} unmatched exits`;
-    $('visit-log').replaceChildren(...visits.visits.map(visit => {
-      const row = element('tr');
-      row.append(element('td', 'plate-number', visit.plate),
-        visitGate(visit.entry_camera, visit.entry_at, visit.entry_photo, visit.plate, visit.entry_capture_id),
-        visitGate(visit.exit_camera, visit.exit_at, visit.exit_photo, visit.plate, visit.exit_capture_id),
-        element('td', '', stayDuration(visit.stay_seconds)));
-      return row;
-    }));
-    $('unmatched-log').replaceChildren(...visits.recent_unmatched.map(exit => {
-      const row = element('tr');
-      row.append(element('td', 'plate-number', exit.plate),
-        visitGate(exit.camera, exit.seen_at, exit.photo, exit.plate, exit.capture_id));
-      return row;
-    }));
-    $('visit-count').textContent = visits.visits.length ? `Showing ${visits.visits.length} visits · Open visits first` : 'No visits recorded yet.';
-    $('unmatched-count').textContent = visits.recent_unmatched.length ? `Showing ${visits.recent_unmatched.length} recent unmatched exits` : 'No unmatched exits recorded.';
+    const fingerprint = JSON.stringify([visits.visits, visits.recent_unmatched]);
+    if (fingerprint !== lastVisitPayload) {
+      lastVisitPayload = fingerprint;
+      visitData = visits;
+      renderVisits();
+      renderUnmatched();
+    }
   } catch {
     $('visit-summary').textContent = 'Visit data unavailable. Displayed visits may be out of date.';
   }

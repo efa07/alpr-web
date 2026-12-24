@@ -1,4 +1,6 @@
 """Persistent matching of directed camera reads to vehicle visits."""
+import json
+import re
 import sqlite3
 import unicodedata
 from contextlib import closing
@@ -43,6 +45,21 @@ CREATE TABLE IF NOT EXISTS gate_capture_quality (
 GATE_REPEAT_SECONDS = 30
 
 
+def exit_similarity(observed, parked):
+    a = re.fullmatch(r'([A-Z]*)([0-9]{4,})', observed)
+    b = re.fullmatch(r'([A-Z]*)([0-9]{4,})', parked)
+    if not a or not b:
+        return 0
+    prefix, digits = a.groups()
+    other_prefix, other_digits = b.groups()
+    if digits == other_digits:
+        return 2
+    if prefix != other_prefix or abs(len(digits) - len(other_digits)) != 1:
+        return 0
+    short, long = sorted((digits, other_digits), key=len)
+    return int(any(long[:i] + long[i + 1:] == short for i in range(len(long))))
+
+
 def plate_key(text):
     return ''.join(unicodedata.normalize('NFC', text).upper().split())
 
@@ -52,19 +69,82 @@ def local_time(epoch):
 
 
 class VisitStore:
-    def __init__(self, path):
+    def __init__(self, path, capture_root=None):
         self.path = path
+        self.capture_root = capture_root
+
+    @classmethod
+    def for_captures(cls, root):
+        private_dir = root.with_name(root.name + '-data')
+        return cls(private_dir / 'local-visits.sqlite3', root)
 
     def connect(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(self.path, timeout=5)
         connection.row_factory = sqlite3.Row
         try:
-            connection.executescript(SCHEMA)
-        except sqlite3.Error:
+            connection.execute('PRAGMA foreign_keys = ON')
+            if connection.execute('PRAGMA user_version').fetchone()[0] == 0:
+                connection.executescript(SCHEMA)
+                with connection:
+                    connection.execute('BEGIN IMMEDIATE')
+                    if connection.execute('PRAGMA user_version').fetchone()[0] == 0:
+                        self._migrate(connection)
+        except Exception:
             connection.close()
             raise
         return connection
+
+    def _migrate(self, db):
+        for table in ('entrance', 'exit'):
+            db.execute(f'CREATE TABLE {table} (capture_id TEXT PRIMARY KEY REFERENCES visit_reads(capture_id) '
+                       'ON DELETE CASCADE, metadata TEXT NOT NULL)')
+        db.execute('CREATE TABLE other_captures (capture_id TEXT PRIMARY KEY, captured_at TEXT NOT NULL, metadata TEXT NOT NULL)')
+        db.execute('CREATE INDEX other_captures_time ON other_captures(captured_at DESC)')
+        db.execute('CREATE INDEX visit_reads_time ON visit_reads(seen_at DESC)')
+        for row in db.execute('SELECT r.*, q.camera_id FROM visit_reads r LEFT JOIN gate_capture_quality q USING(capture_id)'):
+            table = 'entrance' if row['outcome'] in ('entry', 'repeat_entry') else 'exit'
+            capture_id = row['capture_id']
+            metadata = {'camera_id': row['camera_id'] or row['camera'], 'image_file': capture_id + '-plate.jpg'}
+            db.execute(f'INSERT INTO {table} VALUES (?, ?)', (capture_id, json.dumps(metadata)))
+        if self.capture_root:
+            for path in (self.capture_root / 'events').glob('*.json'):
+                self._import_capture(db, path.read_text())
+            history = self.capture_root / 'captures.jsonl'
+            if history.exists():
+                with history.open() as stream:
+                    for line in stream:
+                        self._import_capture(db, line)
+        self._replay(db)
+        db.execute('PRAGMA user_version = 1')
+
+    def _import_capture(self, db, raw):
+        from anpr.integration import read_metadata
+
+        try:
+            row = read_metadata(json.loads(raw), self.capture_root)
+            if row.get('direction') in ('entry', 'exit'):
+                table = 'entrance' if row['direction'] == 'entry' else 'exit'
+                db.execute(f'UPDATE {table} SET metadata=? WHERE capture_id=?',
+                           (self._metadata(row), row['id']))
+            elif row.get('trigger') != 'event' or row.get('image_file'):
+                self._save_other(db, row)
+        except (ValueError, KeyError, AttributeError):
+            # Historical event files and JSONL can contain incomplete records.
+            return
+
+    @staticmethod
+    def _metadata(row):
+        return json.dumps({k: row[k] for k in ('camera_id', 'lane', 'image_file', 'local_recognition') if k in row})
+
+    @staticmethod
+    def _save_other(db, row):
+        db.execute('INSERT INTO other_captures VALUES (?, ?, ?) ON CONFLICT(capture_id) '
+                   'DO UPDATE SET metadata=excluded.metadata', (row['id'], row['time'], json.dumps(row)))
+
+    def save_other(self, row):
+        with closing(self.connect()) as db, db:
+            self._save_other(db, row)
 
     def record(self, capture):
         self._record(capture, corrected=False)
@@ -96,11 +176,13 @@ class VisitStore:
                 'LEFT JOIN gate_capture_quality AS photos USING (capture_id) '
                 'WHERE reads.capture_id = ?', (capture_id,)
             ).fetchone()
+            table = 'entrance' if direction == 'entry' else 'exit'
             if previous and (not corrected or (previous['verified'] and previous['plate'] == plate)):
                 if (gate and previous['plate'] == plate and not previous['verified']
                         and previous['score'] is not None and gate[0] > previous['score']):
                     score, save = gate
                     save(capture_id)
+                    connection.execute(f'UPDATE {table} SET metadata=? WHERE capture_id=?', (self._metadata(capture), capture_id))
                     connection.execute('UPDATE gate_capture_quality SET score = ? WHERE capture_id = ?',
                                        (score, capture_id))
                 return
@@ -117,10 +199,11 @@ class VisitStore:
                         save(canonical, update_photo=sharper, earlier_time=capture['time'] if earlier else None)
                     if sharper:
                         prior_score = score
+                        metadata = self._metadata({**capture, 'image_file': canonical + '-plate.jpg'})
+                        connection.execute(f'UPDATE {table} SET metadata=? WHERE capture_id=?', (metadata, canonical))
                     if earlier:
                         connection.execute('UPDATE visit_reads SET seen_at = ? WHERE capture_id = ?', (seen_at, canonical))
-                        connection.execute('DELETE FROM visits WHERE plate = ?', (plate,))
-                        self._replay(connection, plate)
+                        self._replay(connection)
                     connection.execute(
                         'INSERT INTO gate_capture_quality VALUES (?, ?, ?, ?) '
                         'ON CONFLICT(capture_id) DO UPDATE SET last_seen = MAX(last_seen, excluded.last_seen), score = excluded.score',
@@ -135,31 +218,22 @@ class VisitStore:
                     'ON CONFLICT(capture_id) DO UPDATE SET plate = excluded.plate, outcome = excluded.outcome',
                     (capture_id, plate, seen_at, camera, outcome),
                 )
-                affected = {plate}
-                if previous:
-                    affected.add(previous['plate'])
-                # Remove both histories before replay, since capture IDs are unique across plates.
-                connection.executemany('DELETE FROM visits WHERE plate = ?', [(key,) for key in affected])
-                for key in sorted(affected):
-                    self._replay(connection, key)
+                connection.execute(f'INSERT OR IGNORE INTO {table} VALUES (?, ?)', (capture_id, self._metadata(capture)))
+                self._replay(connection)
                 return
 
             newer = connection.execute(
-                'SELECT 1 FROM visit_reads WHERE plate = ? AND (seen_at > ? OR '
-                '(seen_at = ? AND ? = \'entry\' AND outcome IN (\'unmatched_exit\', \'matched_exit\'))) LIMIT 1',
-                (plate, seen_at, seen_at, direction),
+                "SELECT 1 FROM visit_reads WHERE seen_at > ? OR (seen_at = ? AND ? = 'entry' "
+                "AND outcome IN ('matched_exit','unmatched_exit')) LIMIT 1", (seen_at, seen_at, direction),
             ).fetchone()
             if newer:
                 outcome = 'entry' if direction == 'entry' else 'unmatched_exit'
             else:
                 outcome = self._match(connection, plate, direction, capture_id, seen_at, camera)
-            connection.execute(
-                'INSERT INTO visit_reads(capture_id, plate, seen_at, camera, outcome) VALUES (?, ?, ?, ?, ?)',
-                (capture_id, plate, seen_at, camera, outcome),
-            )
+            connection.execute('INSERT INTO visit_reads VALUES (?, ?, ?, ?, ?)', (capture_id, plate, seen_at, camera, outcome))
+            connection.execute(f'INSERT INTO {table} VALUES (?, ?)', (capture_id, self._metadata(capture)))
             if newer:
-                connection.execute('DELETE FROM visits WHERE plate = ?', (plate,))
-                self._replay(connection, plate)
+                self._replay(connection)
             if gate:
                 connection.execute('INSERT INTO gate_capture_quality VALUES (?, ?, ?, ?)',
                                    (capture_id, camera_id, seen_at, score))
@@ -178,7 +252,10 @@ class VisitStore:
                  AND reads.seen_at <= :latest AND COALESCE(photos.last_seen, reads.seen_at) >= :earliest
                  AND NOT EXISTS (
                      SELECT 1 FROM visit_reads AS other
-                     WHERE other.plate = reads.plate
+                     LEFT JOIN visits AS completed ON completed.exit_capture_id = other.capture_id
+                     WHERE (other.plate = reads.plate OR completed.plate = reads.plate
+                            OR EXISTS (SELECT 1 FROM visits v WHERE v.exit_capture_id = reads.capture_id
+                                       AND v.plate = other.plate))
                        AND (other.outcome IN ('entry', 'repeat_entry')) <> :entry
                        AND other.seen_at BETWEEN MIN(reads.seen_at, :seen) AND MAX(reads.seen_at, :seen)
                  )
@@ -200,6 +277,22 @@ class VisitStore:
                 (plate, capture_id, seen_at, camera),
             )
             return 'entry'
+        if not opened:
+            best_score = 0
+            # A repeated departure must not close a second, similarly numbered car
+            # that was already parked when the same exit serial last matched.
+            candidates = connection.execute("""
+                SELECT id, plate, entry_at FROM visits
+                WHERE exit_at IS NULL AND entry_at <= ? AND entry_at > coalesce((
+                    SELECT max(r.seen_at) FROM visit_reads r JOIN visits v ON v.exit_capture_id = r.capture_id
+                    WHERE r.plate = ? AND r.seen_at <= ?
+                ), -1)""", (seen_at, plate, seen_at))
+            for candidate in candidates:
+                score = exit_similarity(plate, candidate['plate'])
+                if score > best_score:
+                    best_score, opened = score, candidate
+                elif score == best_score:
+                    opened = None
         if opened and opened['entry_at'] <= seen_at:
             connection.execute(
                 'UPDATE visits SET exit_capture_id = ?, exit_at = ?, exit_camera = ? WHERE id = ?',
@@ -208,15 +301,15 @@ class VisitStore:
             return 'matched_exit'
         return 'unmatched_exit'
 
-    def _replay(self, connection, plate):
+    def _replay(self, connection):
+        connection.execute('DELETE FROM visits')
         reads = connection.execute(
-            "SELECT *, outcome IN ('entry', 'repeat_entry') AS is_entry FROM visit_reads WHERE plate = ? "
+            "SELECT *, outcome IN ('entry', 'repeat_entry') AS is_entry FROM visit_reads "
             "ORDER BY seen_at, is_entry DESC, rowid",
-            (plate,),
         ).fetchall()
         for read in reads:
             direction = 'entry' if read['is_entry'] else 'exit'
-            outcome = self._match(connection, plate, direction, read['capture_id'], read['seen_at'], read['camera'])
+            outcome = self._match(connection, read['plate'], direction, read['capture_id'], read['seen_at'], read['camera'])
             connection.execute('UPDATE visit_reads SET outcome = ? WHERE capture_id = ?', (outcome, read['capture_id']))
 
     def capture_details(self, capture_ids):
@@ -235,6 +328,32 @@ class VisitStore:
                 capture_ids,
             )
             return {row['capture_id']: dict(row) for row in rows}
+
+    def activity(self, limit=100):
+        with closing(self.connect()) as db, db:
+            db.execute('BEGIN')
+            items = [json.loads(r[0]) for r in db.execute(
+                'SELECT metadata FROM other_captures ORDER BY captured_at DESC LIMIT ?', (limit,))]
+            rows = db.execute("""
+                SELECT r.*, e.capture_id IS NOT NULL AS entering, coalesce(e.metadata,x.metadata) AS metadata,
+                       v.plate AS parked_plate, v.exit_at-v.entry_at AS duration,
+                       c.capture_id IS NOT NULL AS verified, q.score
+                FROM visit_reads r LEFT JOIN entrance e USING(capture_id) LEFT JOIN exit x USING(capture_id)
+                LEFT JOIN visits v ON v.exit_capture_id=r.capture_id
+                LEFT JOIN visit_corrections c USING(capture_id) LEFT JOIN gate_capture_quality q USING(capture_id)
+                ORDER BY r.seen_at DESC, r.rowid DESC LIMIT ?""", (limit,))
+            for row in rows:
+                item = json.loads(row['metadata'])
+                item.update(id=row['capture_id'], plate=row['plate'], camera_name=row['camera'], trigger='event',
+                            time=datetime.fromtimestamp(row['seen_at'], GATE_TIMEZONE).strftime('%Y-%m-%d %H:%M:%S GMT+3'),
+                            direction='entry' if row['entering'] else 'exit', visit_match_eligible=True,
+                            recognition='operator_verified' if row['verified'] else 'local_ocr')
+                if row['duration'] is not None:
+                    item.update(stay_seconds=row['duration'], matched_plate=row['parked_plate'])
+                if row['score'] is not None:
+                    item['photo_revision'] = row['score']
+                items.append(item)
+        return sorted(items, key=lambda item: item['time'], reverse=True)[:limit]
 
     def overview(self, limit=100):
         with closing(self.connect()) as connection, connection:

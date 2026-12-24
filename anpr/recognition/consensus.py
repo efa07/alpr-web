@@ -140,6 +140,11 @@ def registration_quality(result):
 def extra_edge_glyph(read, agreed_text):
     """Keep a repeated serial when a dissenting crop overreads one edge glyph."""
     text = read['text']
+    if len(text) == len(agreed_text) + 1 and (
+        (text[:-1] == agreed_text and text[-1].isdigit() and text[-1] == agreed_text[-1])
+        or (text[1:] == agreed_text and text[0].isdigit() and text[0] == agreed_text[0])
+    ):
+        return True
     glyph_count = read.get('glyph_count')
     return (
         isinstance(glyph_count, int)

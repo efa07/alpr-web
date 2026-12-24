@@ -108,6 +108,54 @@ class VisitTests(unittest.TestCase):
         self.assertEqual(overview['unmatched_exits'], 0)
         self.assertEqual(overview['visits'][0]['stay_seconds'], 900)
 
+    def test_late_entrance_rechecks_ambiguous_digit_match(self):
+        self.capture(self.entry, 'C2121', '09:00:00', 'entry')
+        self.capture(self.exit, '2121', '09:12:00', 'exit')
+        self.assertEqual(self.store.activity()[0]['matched_plate'], 'C2121')
+        self.capture(self.entry, 'B2121', '09:01:00', 'entry')
+        overview = self.store.overview()
+        self.assertEqual((overview['open'], overview['unmatched_exits']), (2, 1))
+
+    def test_extra_digit_exit_matches_once_and_survives_restart(self):
+        self.capture(self.entry, 'C2121', '09:00:00', 'entry')
+        self.capture(self.exit, 'C21211', '09:12:00', 'exit')
+        departure, arrival = VisitStore(self.store.path).activity()
+        self.assertEqual((departure['plate'], departure['matched_plate'], departure['stay_seconds']),
+                         ('C21211', 'C2121', 720))
+        self.assertEqual(arrival['plate'], 'C2121')
+
+    def test_exact_exit_wins_over_partial_and_database_supplies_dashboard(self):
+        self.capture(self.entry, 'C2121', '09:00:00', 'entry')
+        self.capture(self.entry, 'C21211', '09:01:00', 'entry')
+        self.capture(self.exit, 'C21211', '09:12:00', 'exit')
+        from app import captures
+        departure, _, _ = captures()['items']
+        self.assertEqual((departure['matched_plate'], departure['stay_seconds']), ('C21211', 660))
+
+    def test_repeat_departure_cannot_claim_similar_parked_car(self):
+        self.capture(self.entry, 'C2121', '09:00:00', 'entry')
+        self.capture(self.entry, 'B2121', '09:01:00', 'entry')
+        self.capture(self.exit, 'C2121', '09:12:00', 'exit')
+        self.capture(self.exit, 'C2121', '09:13:00', 'exit')
+        result = self.store.overview()
+        self.assertEqual((result['open'], result['matched_exits'], result['unmatched_exits']), (1, 1, 1))
+
+    def test_migrates_previous_database_once(self):
+        import sqlite3
+        from contextlib import closing
+        from visits import SCHEMA
+        self.store.path.parent.mkdir(exist_ok=True)
+        with closing(sqlite3.connect(self.store.path)) as db:
+            db.executescript(SCHEMA)
+            db.execute("INSERT INTO visit_reads VALUES ('first','C2121',1000,'entrance','entry')")
+            db.execute("INSERT INTO visit_reads VALUES ('last','C2121',1010,'exit','matched_exit')")
+            db.commit()
+        for _ in range(2):
+            self.assertEqual(self.store.activity()[0]['stay_seconds'], 10)
+            with closing(self.store.connect()) as db:
+                self.assertEqual(db.execute('SELECT capture_id FROM entrance').fetchone()[0], 'first')
+                self.assertEqual(db.execute('SELECT capture_id FROM exit').fetchone()[0], 'last')
+
     def test_quick_return_after_exit_is_a_separate_passage(self):
         from unittest.mock import Mock
 

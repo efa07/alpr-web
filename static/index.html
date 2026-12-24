@@ -38,18 +38,39 @@
     </div>
     <section id="activity" class="activity-panel" aria-labelledby="activity-heading">
       <div class="activity-header"><div><h2 id="activity-heading">Vehicle activity</h2><p class="muted small">The latest plate reads from your gates.</p></div><span class="updated" id="updated">Waiting for updates</span></div>
-      <div class="toolbar"><div class="tabs" role="group" aria-label="Direction filter"><button class="selected" data-direction="all" aria-pressed="true">All activity</button><button data-direction="entry" aria-pressed="false">Entries</button><button data-direction="exit" aria-pressed="false">Exits</button></div><div class="filters"><label class="sr-only" for="camera-filter">Filter by camera</label><select id="camera-filter"><option value="all">All cameras</option></select><label class="sr-only" for="plate-search">Search plate number</label><input id="plate-search" type="search" placeholder="Search plate number…" autocomplete="off"></div></div>
+      <div class="toolbar"><div class="tabs" role="group" aria-label="Direction filter"><button class="selected" data-direction="all" aria-pressed="true">All activity</button><button data-direction="entry" aria-pressed="false">Entries</button><button data-direction="exit" aria-pressed="false">Exits</button></div><div class="filters"><label class="sr-only" for="camera-filter">Filter by camera</label><select id="camera-filter"><option value="all">All cameras</option></select><label class="sr-only" for="plate-search">Search any part of a plate number</label><input id="plate-search" type="search" placeholder="Search part of a plate…" autocomplete="off"></div></div>
+      <div class="table-pagination">
+        <span id="result-count">Loading captures…</span>
+        <nav id="activity-pages" class="page-controls" aria-label="Vehicle activity pages" hidden>
+          <button type="button" data-prev aria-controls="log">Previous</button>
+          <select data-page aria-label="Vehicle activity page" aria-controls="log"></select>
+          <button type="button" data-next aria-controls="log">Next</button>
+        </nav>
+      </div>
       <div class="table-scroll"><table><thead><tr><th>Plate number</th><th>Plate photo</th><th>Camera / location</th><th>Movement</th><th>Captured at</th></tr></thead><tbody id="log"></tbody></table></div>
       <div id="empty-state" class="empty-state" hidden><span aria-hidden="true">⌁</span><h3 id="empty-title">Waiting for the first vehicle</h3><p id="empty-text">Captures will appear here when a camera detects a plate.</p><button id="reset-filters" hidden>Clear filters</button></div>
-      <div class="table-footer"><span id="result-count">Loading captures…</span><span>Updates automatically</span></div>
     </section>
     <section id="visits" class="activity-panel" aria-labelledby="visits-heading" hidden>
       <div class="activity-header"><div><h2 id="visits-heading">Vehicle visits</h2><p id="visit-summary" class="muted small" role="status">Loading vehicle visits…</p></div></div>
+      <div class="table-pagination">
+        <span id="visit-count"></span>
+        <nav id="visit-pages" class="page-controls" aria-label="Vehicle visit pages" hidden>
+          <button type="button" data-prev aria-controls="visit-log">Previous</button>
+          <select data-page aria-label="Vehicle visits page" aria-controls="visit-log"></select>
+          <button type="button" data-next aria-controls="visit-log">Next</button>
+        </nav>
+      </div>
       <div class="table-scroll"><table><thead><tr><th>Plate number</th><th>Entry camera and time</th><th>Exit camera and time</th><th>Parking duration</th></tr></thead><tbody id="visit-log"></tbody></table></div>
-      <div class="table-footer"><span id="visit-count"></span></div>
       <div class="activity-header"><div><h2>Unmatched exits</h2><p class="muted small">Local exit serials with no matching open visit.</p></div></div>
+      <div class="table-pagination">
+        <span id="unmatched-count"></span>
+        <nav id="unmatched-pages" class="page-controls" aria-label="Unmatched exit pages" hidden>
+          <button type="button" data-prev aria-controls="unmatched-log">Previous</button>
+          <select data-page aria-label="Unmatched exits page" aria-controls="unmatched-log"></select>
+          <button type="button" data-next aria-controls="unmatched-log">Next</button>
+        </nav>
+      </div>
       <div class="table-scroll"><table><thead><tr><th>Exit plate read</th><th>Exit camera and time</th></tr></thead><tbody id="unmatched-log"></tbody></table></div>
-      <div class="table-footer"><span id="unmatched-count"></span></div>
     </section>
     <p id="event-info" class="footnote" hidden>Event capture is active. Vehicle detection and capture lines are managed in each camera’s settings.</p>
   </main>

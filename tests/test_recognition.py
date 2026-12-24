@@ -193,6 +193,19 @@ class ConsensusTests(unittest.TestCase):
                 self.assertNotEqual(result.selected_frame_id, '0')
             self.assertFalse(result.registration_crop_read['early_agreement'])
 
+    def test_majority_ignores_repeated_trailing_digit_and_uses_clearest_winner(self):
+        from anpr.integration import local_read
+        pipeline = RecognitionPipeline(Config(), primary=Fake(), secondary=Fake())
+        frames = [FrameObservation(str(i), 0, plate(), {}) for i in range(3)]
+        with patch.object(pipeline, 'recognize', side_effect=[
+            RecognitionResult(registration_crop_read={'text': text, 'confidence': .99},
+                              preprocessing={'segmentation_confidence': .9}, quality={'quality_score': clarity})
+            for text, clarity in [('C2121', .7), ('C21211', .99), ('C2121', .88)]
+        ]):
+            result = MultiFrameConsensus(pipeline).recognize(frames)
+        self.assertEqual(local_read(result.to_dict()), ('C2121', True))
+        self.assertEqual(result.selected_frame_id, '2')
+
     def test_gate_serial_requires_agreement_and_rejects_a_strong_conflict(self):
         from anpr.integration import local_read
 

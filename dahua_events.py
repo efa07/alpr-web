@@ -24,9 +24,7 @@ log = logging.getLogger(__name__)
 
 def visit_store():
     # Keep SQLite outside the directory exposed through /captures.
-    captures_dir = EVENT_DIR.parent
-    private_dir = captures_dir.with_name(captures_dir.name + '-data')
-    return VisitStore(private_dir / 'local-visits.sqlite3')
+    return VisitStore.for_captures(EVENT_DIR.parent)
 
 
 def now_gmt3():
@@ -452,11 +450,13 @@ class CaptureStore:
         def publish_unassigned(crop):
             (root / filename).write_bytes(crop)
             self.persist(row)
+            visit_store().save_other(row)
 
         def publish_confirmed(crop, result, plate, score):
             def save(capture_id, update_photo=True, earlier_time=None):
                 event_file = EVENT_DIR / (capture_id + '.json')
-                target = json.loads(event_file.read_text()) if event_file.exists() else row
+                target = (json.loads(event_file.read_text()) if event_file.exists()
+                          else {**row, 'id': capture_id, 'image_file': capture_id + '-plate.jpg'})
                 if earlier_time:
                     target['time'] = earlier_time
                 if update_photo:
@@ -470,7 +470,7 @@ class CaptureStore:
                 if capture_id == row['id'] or earlier_time:
                     self.persist(target)
 
-            visit_store().record_gate_capture({**row, 'plate_identity': plate}, score, save)
+            visit_store().record_gate_capture({**row, 'plate_identity': plate, 'local_recognition': result}, score, save)
             if on_completed:
                 on_completed()
 
