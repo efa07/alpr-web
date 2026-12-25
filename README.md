@@ -1,6 +1,6 @@
 # Ethiopian plate reader
 
-The app records Dahua gate events, reads plate images with CPU OCR, and pairs entry and exit reads to calculate how long a vehicle stayed.
+The app records Dahua gate events, reads plate images with local OCR, and pairs entry and exit reads to calculate how long a vehicle stayed.
 
 ## Run on this machine
 
@@ -22,6 +22,17 @@ sudo apt install python3-venv libgl1 libglib2.0-0 tesseract-ocr tesseract-ocr-am
 ```
 
 Setup creates `.venv-anpr`, installs the CPU dependencies, and downloads and verifies the pinned models. After setup, recognition runs offline. See [installation and model checks](docs/anpr-installation.md).
+
+## NVIDIA GPU production setup
+
+On a Linux CUDA host, install the system packages above and follow the [GPU prerequisites](docs/anpr-installation.md#nvidia-cuda). Then run
+
+```bash
+./setup.sh --cuda
+./run.sh --cuda
+```
+
+This uses a separate environment and [accuracy profile](anpr.cuda.json). Check `/api/recognition-status` for `"device": "cuda"`, `"ready": true` and both `fastplate` and `paddle` loaded. The default `./run.sh` keeps the local CPU configuration. Restart the server to apply changes.
 
 ## Cameras and vehicle visits
 
@@ -49,3 +60,30 @@ To enable operator corrections, set `ANPR_REVIEW_TOKEN` in your shell or private
 ```
 
 [Preprocessing and camera tuning](docs/anpr-preprocessing.md) · [Configuration](docs/anpr-configuration.md) · [Benchmarks](docs/anpr-benchmark-results.md) · [Ethiopian model training results](docs/ethiopian-character-training-results.md)
+
+
+## Ethiopian YOLO26 for uploads
+
+The legacy upload reader is selected in `anpr.json`. The optional Ethiopian
+YOLO26 reader uses the locally trained checkpoint at
+`models/ethiopian-yolo/best.pt` and the project-root `plate_reader.py`.
+The selected upload model loads once per server process at startup.
+Uploads can be plate crops or full scenes. Full scenes still use the existing
+plate detector before reading the crops. The upload page shows `code region number`
+and marks missing parts or scores below `upload_yolo_review_threshold` for manual
+review. The default threshold is 0.75, applied to the weakest character score.
+
+For a fresh CPU-only setup, install the CPU wheels for PyTorch and torchvision
+in `.venv-anpr` before running the requirements installation to avoid pulling
+GPU wheels.
+
+To switch uploads back, set `"upload_engine": "legacy"` in `anpr.json` and
+restart the app with `./run.sh`. Set it back to `"ethiopian-yolo"` and restart
+to enable the new reader again after copying the backed-up `best.pt` to
+`models/ethiopian-yolo/best.pt`. The original configuration, source files, and
+weights are in the timestamped `backup/` directory.
+
+Camera events continue through the existing background OCR and SQLite visit
+workflow. Using YOLO26 at the gates would require integrating it into that worker
+and validating multi-frame agreement and stable plate identities against gate
+crops before using its reads to match visits.

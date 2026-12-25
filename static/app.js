@@ -107,18 +107,22 @@ async function read(file) {
     const data = await res.json().catch(() => ({}));
     if (run !== latest) return;
     if (!res.ok) throw new Error(data.detail || 'The server failed. Check its terminal for the error.');
-    const plates = data.plates.map(p => ({ ...p, text: plateNumber(p.text) })).filter(p => p.text);
+    const plates = data.plates.map(p => ({ ...p, text: plateNumber(p.text) })).filter(p => p.text || p.requires_review);
     $('status').textContent = !plates.length ? 'No plate numbers found. Try a sharper or closer image.'
-      : data.full_image ? 'No plate box detected, so the whole image was read. Check the result.' : '';
+      : data.full_image ? 'Read the uploaded image as a plate crop.' : '';
     for (const p of plates) {
       const box = document.createElement('div');
       box.className = 'plate';
       const text = document.createElement('strong');
       const registration = p.recognition?.registration_crop_read;
-      const displayedText = registration?.text || p.text;
+      const displayedText = registration?.text || p.text || 'Unreadable plate';
       text.textContent = displayedText;
       const conf = document.createElement('div');
       conf.textContent = p.recognition ? `${p.recognition.status.replaceAll('_', ' ')} · uncalibrated recognition` : p.confidence == null ? 'Confidence unavailable' : `Model score ${(p.confidence * 100).toFixed(1)}%`;
+      if (p.engine === 'ethiopian-yolo') {
+        const score = p.confidence == null ? 'Confidence unavailable' : `Model score ${(p.confidence * 100).toFixed(1)}%`;
+        conf.textContent = p.requires_review ? `Manual review · ${p.review_reasons.join(' · ')} · ${score}` : score;
+      }
       if (registration) {
         conf.textContent = 'Registration crop · check against the plate';
         if (p.recognition.normalized_text) conf.textContent += ` · Full crop read: ${p.recognition.normalized_text}`;
@@ -127,7 +131,8 @@ async function read(file) {
       const copy = document.createElement('button');
       copy.textContent = 'Copy';
       copy.onclick = () => navigator.clipboard.writeText(displayedText).then(() => copy.textContent = 'Copied');
-      box.append(text, conf, copy);
+      box.append(text, conf);
+      if (p.text) box.append(copy);
       $('results').append(box);
     }
   } catch (e) {

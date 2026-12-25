@@ -1,4 +1,6 @@
 {
+  "upload_engine": "legacy",
+  "upload_yolo_review_threshold": 0.75,
   "mode": "balanced",
   "inference_threads": 1,
   "max_queue_size": 20,

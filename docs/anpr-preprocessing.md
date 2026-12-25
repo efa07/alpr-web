@@ -1,6 +1,6 @@
 # Plate preprocessing
 
-The Dahua listener saves the original camera crop and, when local OCR is enabled, queues its decoded image in the existing CPU worker. In RTSP mode, the worker receives selected frames from the tracked plate. The image reader submits crops through the same worker. The new preprocessor runs on those in-memory crops before local FastPlateOCR or PaddleOCR. Gate matching uses exact agreement between high-scoring local serial crops. The serial can omit a region or category, so this match alone does not verify the vehicle identity.
+The Dahua listener saves the original camera crop and, when local OCR is enabled, queues its decoded image in the OCR worker. In RTSP mode, the worker receives selected frames from the tracked plate. The image reader submits crops through the same worker. The new preprocessor runs on those in-memory crops before local FastPlateOCR or PaddleOCR. Gate matching uses exact agreement between high-scoring local serial crops. The serial can omit a region or category, so this match alone does not verify the vehicle identity.
 
 `anpr.preprocessing.PlatePreprocessor.process(image)` accepts a BGR uint8 array. It returns the original, the rectified full plate, the grayscale serial crop, the OCR-ready image, candidate geometry, layout, confidence scores, fallback and timing. Missing outputs are `None`. Confidence scores describe geometric evidence and image quality. PaddleOCR's confidence remains a separate model score. In production, the app stores only result metadata and keeps the existing original capture.
 
@@ -10,12 +10,12 @@ The Dahua listener saves the original camera crop and, when local OCR is enabled
 - Area, agreement with the hull, brightness, contrast with the exterior and border edge support rank proposals. Contact with the image boundary is penalized. Text evidence from warped candidates helps distinguish a reflective plate from vehicle trim.
 - Convex corners define the perspective warp on the original input pixels, with dimensions derived from opposite edge lengths. A rotated rectangle or the original image is available when corner evidence is weak.
 - Connected components from two threshold styles are scored using height, relative stroke width, density, baseline consistency, horizontal spacing and alignment. Compact top rows and smaller side markings are outside the dominant serial region. Small circular markings are downweighted using size and row agreement, so circular digits within the serial can remain.
-- The serial crop retains grayscale image pixels with safe padding. Minor baseline tilt is corrected on an expanded canvas. Uneven exposure, noise and low resolution can trigger gamma correction, CLAHE, mild denoising or bounded interpolation. Optional retry candidates include alternate bounds, original serial pixels, CLAHE, adaptive threshold and Otsu. Clean high-scoring OCR reads avoid retries.
+- The serial crop retains grayscale image pixels with safe padding. Minor baseline tilt is corrected on an expanded canvas. Uneven exposure, noise and low resolution can trigger gamma correction, CLAHE, mild denoising or bounded interpolation. Optional retry candidates include alternate bounds, original serial pixels, CLAHE, adaptive threshold and Otsu. Long plates can also get a second crop excluding a small right-side marking, or a wider crop covering two overlapping rows with different endpoints. Compact plates get a padded lower row. Balanced mode can skip retries for clean reads. Accuracy mode batches the configured alternatives and ranks the observed strings using confidence, support across variants, glyph count and serial shape.
 - PaddleOCR evaluates the serial image within the existing deadline. Candidate text is reported under `registration_crop_read`. FastPlateOCR and the full plate pipeline remain available. Ambiguity remains subject to review and an uncertain serial does not participate in full-identity fusion or visit matching.
 
 ## Enable and tune
 
-Use the existing runtime dependencies, OpenCV and NumPy. The serial OCR uses the already supported CPU PaddleOCR installation.
+Use the existing runtime dependencies, OpenCV and NumPy. The serial OCR uses PaddleOCR on the configured device.
 
 ```bash
 ./setup.sh
@@ -54,7 +54,7 @@ OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 .venv-anpr/bin/python -B \
   --labels /path/to/manually-transcribed-labels.json --output /tmp/plate-check --debug
 ```
 
-The optional label file maps input filenames to manually transcribed serials. The debug switch writes the original, grayscale thumbnail, binary mask, edges, boundary overlay, rectified plate, component overlay, raw serial crop, ready image and contact sheet. Green indicates selected components, red excluded components, blue the boundary and yellow uncertain components. The evaluator compares the same CPU PaddleOCR model on the original image, rectified full plate and serial crop.
+The optional label file maps input filenames to manually transcribed serials. The debug switch writes the original, grayscale thumbnail, binary mask, edges, boundary overlay, rectified plate, component overlay, raw serial crop, ready image and contact sheet. Green indicates selected components, red excluded components, blue the boundary and yellow uncertain components. The evaluator compares PaddleOCR on the original image, rectified full plate, first serial crop and final ranked serial. The ranked result measures one frame before gate voting and eligibility checks.
 
 | Set | Readable labels | Original exact / CER | Full rectified exact / CER | Serial exact / CER | Mean / P95 preprocessing |
 |---|---:|---|---|---|---|

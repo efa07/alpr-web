@@ -11,9 +11,7 @@ import numpy as np
 import resource
 
 from anpr.config import load_config
-from anpr.preprocessing import PlatePreprocessor, PreprocessingConfig
-from anpr.recognition.engines import PaddleEngine
-from anpr.recognition.model_manager import ModelManager
+from anpr.recognition.pipeline import RecognitionPipeline
 from scripts.benchmark_ocr import distance
 
 
@@ -52,8 +50,9 @@ def main():
     labels = json.loads(args.labels.read_text()) if args.labels else {}
     cv2.setNumThreads(1)
     config = load_config()
-    worker = PlatePreprocessor(PreprocessingConfig(**config.preprocessing_options))
-    engine = PaddleEngine(ModelManager(config))
+    pipeline = RecognitionPipeline(config)
+    worker = pipeline.preprocessor
+    engine = pipeline.secondary
     engine.recognize(np.full((40, 120, 3), 180, np.uint8))
     args.output.mkdir(parents=True, exist_ok=True)
     rows, times = [], []
@@ -70,7 +69,9 @@ def main():
         complete = clean(engine.recognize(rectified).text) if rectified is not None else None
         output = result.ocr_ready_image
         after = clean(engine.recognize(cv2.cvtColor(output, cv2.COLOR_GRAY2BGR)).text) if output is not None else None
+        ranked = pipeline._read_registration(result, perf_counter()+config.max_processing_time_ms/1000) if output is not None else None
         rows.append({'file': path.name, 'expected': labels.get(path.name), 'original_ocr': before,
+                     'ranked_serial': ranked['text'] if ranked else None, 'registration_crop_read': ranked,
                      'rectified_ocr': complete, 'serial_ocr': after, **result.metadata()})
         if args.debug:
             result = worker.process(image, debug=True)
@@ -84,13 +85,14 @@ def main():
     verified = [row for row in rows if row['expected']]
     metrics = {}
     if verified:
-        for name in ('original_ocr', 'rectified_ocr', 'serial_ocr'):
+        for name in ('original_ocr', 'rectified_ocr', 'serial_ocr', 'ranked_serial'):
             metrics[name] = {
                 'exact': sum(row[name] == row['expected'] for row in verified),
                 'cer': sum(distance(row[name] or '', row['expected']) for row in verified) /
                        sum(len(row['expected']) for row in verified),
             }
-    report = {'images': len(rows), 'labeled_images': len(verified), 'preprocessing_runs': len(times),
+    report = {'device': config.device, 'mode': config.mode,
+              'images': len(rows), 'labeled_images': len(verified), 'preprocessing_runs': len(times),
               'mean_ms': float(np.mean(times)), 'p95_ms': float(np.percentile(times, 95)),
               'peak_process_rss_mib_including_paddle': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024,
               'plate_boundaries_found': sum(bool(row['plate_corners']) for row in rows),

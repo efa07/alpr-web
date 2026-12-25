@@ -1,6 +1,8 @@
 # Ethiopian plate identity and formats
 
-`anpr/plate_formats.json` intentionally contains no enabled format definitions. The repository and supplied archive do not establish authoritative countrywide rules. The archive contains character boxes, category-code classes and a generic `-` class, not a reliable complete mapping of regional Ethiopic identifiers. The internet search did not establish an authoritative specification suitable for encoding all requested regions/categories.
+`anpr/plate_formats.json` separates serial ranking hints (`serial_shapes`) from verified full-plate definitions (`formats`). Each L represents a Latin letter and D a digit. The five-digit and letter-plus-five-digit shapes reflect local camera examples. The three-letter shapes follow the character counts in [Ethiopian Ministry of Transport and Logistics Directive 1050/2025, Article 5](https://motl.gov.et/sites/default/files/resource/5050_Vehicles%20Plates%20Directive.pdf#page=7). These are soft preferences among observed serial candidates. They neither rewrite characters nor disqualify other layouts.
+
+No complete plate format is enabled. The camera images include different plate generations and the archive does not supply a reliable mapping for regional Ethiopic identifiers.
 
 Unknown format validity, region, category and registration fields remain null. A neural OCR string is not automatically a complete plate identity. Latin FastPlateOCR outputs are retained separately from optional raw Tesseract Amharic output. No missing region/category is inferred from the pretrained model's country head.
 

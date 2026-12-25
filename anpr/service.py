@@ -1,4 +1,4 @@
-"""One persistent CPU process, bounded queue, hard inference deadline, no camera blocking."""
+"""One persistent OCR process, bounded queue, hard inference deadline, no camera blocking."""
 from concurrent.futures import Future
 from dataclasses import replace
 import logging
@@ -30,7 +30,11 @@ def _worker(pipe,config):
                             (base.ethiopian, base.ethiopian is not None)):
         if enabled:
             try: engine.recognize(warm)
-            except Exception: log.warning('OCR engine unavailable during warm-up',exc_info=True)
+            except Exception:
+                log.warning('OCR engine unavailable during warm-up',exc_info=True)
+                if config.device == 'cuda' and engine in (base.primary, base.secondary):
+                    pipe.send({'ready': False, 'models': manager.status()})
+                    return
     pipe.send({'ready':True,'models':manager.status()})
     try:
         while True:
@@ -42,9 +46,13 @@ def _worker(pipe,config):
                 # All cameras share model sessions and thread counts, not duplicated models.
                 per_camera=replace(per_camera,primary_model=config.primary_model,
                                    model_manifest=config.model_manifest,inference_threads=config.inference_threads)
-                pressure=psutil.cpu_percent(interval=None)>85 or psutil.virtual_memory().available<1024**3
+                pressure=(config.device == 'cpu' and psutil.cpu_percent(interval=None)>85
+                          or psutil.virtual_memory().available<1024**3)
                 if pressure:
-                    per_camera=replace(per_camera,mode='fast',secondary_enabled=False,max_variants=1)
+                    # Preserve serial extraction. Gate matching cannot use full-plate OCR alone.
+                    per_camera=replace(per_camera,mode='fast' if per_camera.mode == 'fast' else 'balanced',
+                                       preprocessing_options={**per_camera.preprocessing_options, 'max_alternatives': 0},
+                                       max_variants=1, super_resolution_enabled=False)
                 pipeline=RecognitionPipeline(per_camera,manager=manager)
                 if isinstance(image,list):
                     from .recognition.consensus import MultiFrameConsensus
@@ -68,7 +76,7 @@ class RecognitionService:
         self.jobs=queue.Queue(maxsize=self.config.max_queue_size)
         self.stop_event=threading.Event()
         self.thread=None; self.process=None; self.pipe=None
-        self.state={'ready':False,'processed':0,'dropped':0,'timeouts':0,'models':{}}
+        self.state={'ready':False,'device': self.config.device,'processed':0,'dropped':0,'timeouts':0,'models':{}}
         self.lock=threading.Lock()
 
     def start(self):
@@ -109,7 +117,8 @@ class RecognitionService:
         while not self.stop_event.is_set() and time.monotonic()<end:
             if parent.poll(.1):
                 try:
-                    self.state.update(parent.recv()); return True
+                    self.state.update(parent.recv())
+                    return self.state['ready']
                 except (EOFError, OSError):
                     break
             if not self.process.is_alive(): break

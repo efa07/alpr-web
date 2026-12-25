@@ -1,6 +1,6 @@
 # Installation and offline operation
 
-The inspected host is Zorin OS 18.2 (Ubuntu noble/Debian family), Python 3.12.3, i7-6500U, 2 physical cores/4 threads, 11,851 MiB RAM. Tesseract 5.3.4 and `amh` data were already installed. The application remains CPU-only. The runtime environment is `.venv-anpr`.
+The inspected host is Zorin OS 18.2 (Ubuntu noble/Debian family), Python 3.12.3, i7-6500U, 2 physical cores/4 threads, 11,851 MiB RAM. Tesseract 5.3.4 and `amh` data were already installed. The default CPU environment is `.venv-anpr`.
 
 Run from the repository directory:
 
@@ -11,7 +11,23 @@ sudo apt install python3-venv libgl1 libglib2.0-0 tesseract-ocr tesseract-ocr-am
 .venv-anpr/bin/python -m pip check
 ```
 
-`requirements.txt` pins the minimal runtime; `requirements-ocr-secondary.txt` adds CPU PaddleOCR/PaddlePaddle. `requirements-lock.txt` records the tested complete environment. Do not install CUDA or `paddlepaddle-gpu`. PaddleX requires `opencv-contrib-python==4.10.0.84`; only one OpenCV wheel should own `cv2`. Do not combine it with `opencv-python-headless` in the new environment. The setup script installs both dependency sets and verifies the current models.
+The CPU setup installs `requirements-ocr-secondary.txt`, which includes the app dependencies and CPU inference libraries. Keep CPU and GPU packages in their respective virtual environments.
+
+## NVIDIA CUDA
+
+The production profile targets Linux x86-64 with Python 3.12 and an NVIDIA GPU compatible with CUDA 12.6. Install the system packages above and ensure the driver, CUDA 12.6 libraries and cuDNN 9 are available to the service process. Check the [Paddle GPU setup](https://www.paddleocr.ai/main/en/version3.x/paddlepaddle_installation.html) and [ONNX Runtime CUDA compatibility table](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html) before changing the GPU package versions.
+
+```bash
+nvidia-smi
+./setup.sh --cuda
+./run.sh --cuda
+```
+
+Setup creates `.venv-anpr-cuda`, installs PaddlePaddle GPU 3.2.0 from the official cu126 index and ONNX Runtime GPU 1.20.1, then verifies the models and runs the offline smoke test. Both commands default to `anpr.cuda.json`. An existing `ANPR_CONFIG` overrides that path, so ensure any custom profile also specifies `"device": "cuda"`. To select a particular GPU, set `CUDA_VISIBLE_DEVICES` before setup and startup. The app uses the first visible device.
+
+The scene detector and FastPlateOCR request CUDA as the first ONNX provider. Unsupported operators may use CPU. PaddleOCR uses `gpu:0`. A failed CUDA session or Paddle GPU warm-up leaves the worker unready. Check `/api/recognition-status` and the server log before sending traffic. OpenCV preprocessing remains on CPU. This profile uses the shared OCR pipeline for uploads and gates. The optional upload-only Ultralytics reader requires its own weights and dependencies and is excluded from this environment.
+
+## Offline verification
 
 Models are already provisioned locally on this workstation. On a fresh deployment with the checked-in manifest:
 

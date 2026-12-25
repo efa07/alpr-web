@@ -9,7 +9,11 @@ def normalize(text):
 
 class EthiopianValidator:
     def __init__(self, path=None, formats=None):
-        self.formats = formats if formats is not None else json.loads(path.read_text())['formats']
+        definitions = {'formats': formats} if formats is not None else json.loads(path.read_text())
+        self.formats = definitions['formats']
+        self.serial_shapes = set(definitions.get('serial_shapes', []))
+        if any(not re.fullmatch('[LD]{3,12}', shape) for shape in self.serial_shapes):
+            raise ValueError('Serial shapes must contain 3 to 12 L or D positions')
         for f in self.formats:
             for key in ('id','source','region','category','layout','positions','required_fields','optional_fields'):
                 if key not in f: raise ValueError(f'Missing format field: {key}')
@@ -20,6 +24,9 @@ class EthiopianValidator:
             pattern=re.compile(f['pattern'])
             if not set(f['required_fields']) <= set(pattern.groupindex):
                 raise ValueError('Required fields need named pattern groups')
+
+    def matches_serial_shape(self, text):
+        return ''.join('D' if char.isdigit() else 'L' for char in text) in self.serial_shapes
 
     def validate(self,text):
         text=normalize(text)

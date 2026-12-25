@@ -8,6 +8,23 @@ import numpy as np
 from .schemas import OCRResult
 
 
+def onnx_providers(device):
+    if device == 'cpu':
+        return ['CPUExecutionProvider']
+    import onnxruntime as ort
+    if 'CUDAExecutionProvider' not in ort.get_available_providers():
+        raise RuntimeError('CUDA requested but ONNX Runtime has no CUDA provider. Install the GPU dependencies.')
+    return ['CUDAExecutionProvider', 'CPUExecutionProvider']
+
+
+def check_session(session, providers):
+    # ORT can silently recreate an entirely CPU session when CUDA fails to load.
+    if session.get_providers()[:1] != providers[:1]:
+        raise RuntimeError(f'Failed to initialize {providers[0]}. Check the driver and runtime libraries.')
+    if providers[0] == 'CUDAExecutionProvider':
+        session.disable_fallback()
+
+
 class FastPlateEngine:
     def __init__(self,manager): self.manager=manager
 
@@ -18,11 +35,12 @@ class FastPlateEngine:
         opts.intra_op_num_threads=self.manager.config.inference_threads
         opts.inter_op_num_threads=1
         opts.execution_mode=ort.ExecutionMode.ORT_SEQUENTIAL
+        device = self.manager.config.device
+        providers = onnx_providers(device)
         model=LicensePlateRecognizer(onnx_model_path=self.manager.config.path(entry['model']),
-            plate_config_path=self.manager.config.path(entry['config']),device='cpu',
-            providers=['CPUExecutionProvider'],sess_options=opts)
-        if model.model.get_providers()!=['CPUExecutionProvider']:
-            raise ValueError('Unexpected inference provider')
+            plate_config_path=self.manager.config.path(entry['config']), device=device,
+            providers=providers, sess_options=opts)
+        check_session(model.model, providers)
         inputs=model.model.get_inputs()
         expected=[model.config.img_height,model.config.img_width,1 if model.config.image_color_mode=='grayscale' else 3]
         if len(inputs)!=1 or inputs[0].name!='input' or inputs[0].type!='tensor(uint8)' or inputs[0].shape[1:]!=expected:
@@ -55,14 +73,30 @@ class PaddleEngine:
     def _load(self,entry):
         # Local model_dir is mandatory; prevent automatic model source probing.
         os.environ.setdefault('PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK','True')
+        device = 'cpu'
+        if self.manager.config.device == 'cuda':
+            import paddle
+            if not paddle.is_compiled_with_cuda() or paddle.device.cuda.device_count() < 1:
+                raise RuntimeError('CUDA requested but Paddle cannot see a GPU. Check paddlepaddle-gpu and the driver.')
+            device = 'gpu:0'
         from paddleocr import TextRecognition
         return TextRecognition(model_name='en_PP-OCRv5_mobile_rec',
-            model_dir=str(self.manager.config.path(entry['directory'])),device='cpu',
+            model_dir=str(self.manager.config.path(entry['directory'])),device=device,
             enable_hpi=False,enable_mkldnn=False,cpu_threads=self.manager.config.inference_threads)
     def recognize(self,image):
+        return self.recognize_batch([image])[0]
+
+    def recognize_batch(self, images):
         start=time.perf_counter()
         model=self.manager.get('paddle',self._load)
-        result=next(iter(model.predict(input=image,batch_size=1)))
+        results = list(model.predict(input=images, batch_size=len(images)))
+        if len(results) != len(images):
+            raise RuntimeError('Paddle returned an incomplete batch')
+        elapsed = (time.perf_counter() - start) * 1000
+        return [self._decode(result, elapsed / len(images)) for result in results]
+
+    @staticmethod
+    def _decode(result, elapsed):
         data=result.json
         if isinstance(data,str):
             import json
@@ -71,7 +105,7 @@ class PaddleEngine:
         confidence=data.get('rec_score')
         return OCRResult('paddleocr',data.get('rec_text',''),
                          float(confidence) if confidence is not None else None,
-                         processing_time_ms=(time.perf_counter()-start)*1000)
+                         processing_time_ms=elapsed)
 
 
 class AmharicEngine:

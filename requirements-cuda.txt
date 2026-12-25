@@ -1,0 +1,6 @@
+-r requirements-common.txt
+onnxruntime-gpu==1.20.1
+paddleocr==3.3.1
+paddlex==3.3.13
+# setup.sh installs Paddle's CUDA 12.6 wheel from its own index first.
+paddlepaddle-gpu==3.2.0

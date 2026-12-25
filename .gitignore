@@ -1,5 +1,6 @@
 .venv/
 .venv-anpr/
+.venv-anpr-cuda/
 __pycache__/
 *.pyc
 models/**/*.onnx
@@ -16,3 +17,7 @@ captures/feedback/
 models/ethiopian-characters/inference.json
 
 /captures-data/
+
+/backup/
+/best.pt
+/models/ethiopian-yolo/*.pt

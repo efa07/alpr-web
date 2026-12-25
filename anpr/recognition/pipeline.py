@@ -71,7 +71,8 @@ class RecognitionPipeline:
         if self.ethiopian is not None and self.config.mode != 'fast':
             attempt(self.ethiopian, 'original', image)
         preliminary=self.fusion.fuse(observations,quality)
-        needs_secondary=(preliminary.ranking_score<self.config.review_threshold or preliminary.format_valid is not True
+        needs_secondary=(processed is not None and processed.ocr_ready_image is not None
+                         or preliminary.ranking_score<self.config.review_threshold or preliminary.format_valid is not True
                          or len(preliminary.candidates)>1 or not observations)
         if (self.config.secondary_enabled and (self.config.mode!='fast' or not observations)
             and needs_secondary and time.perf_counter()<deadline):
@@ -122,10 +123,10 @@ class RecognitionPipeline:
 
     def _read_registration(self, processed, deadline):
         """Rank reads from the same engine without mixing serials with full plates."""
-        def read(image, variant):
-            if time.perf_counter() >= deadline:
-                return None
-            response = self.secondary.recognize(cv2.cvtColor(image, cv2.COLOR_GRAY2BGR))
+        if time.perf_counter() >= deadline:
+            return None
+
+        def candidate(response, variant):
             text = response.text.strip().upper()
             if not (text.isascii() and text.isalnum() and any(c.isdigit() for c in text)):
                 return None
@@ -135,21 +136,67 @@ class RecognitionPipeline:
             return {'text': text, 'engine': response.engine, 'confidence': response.confidence,
                     'glyph_count': processed.glyph_count, 'variant': variant}
 
-        initial = read(processed.ocr_ready_image, 'ocr_ready')
-        if (initial and initial['confidence'] is not None and initial['confidence'] >= .93
-                and (len(initial['text']) == processed.glyph_count or processed.segmentation_confidence >= .86)):
-            return initial
-        candidates = [initial] if initial else []
-        for variant, crop in self.preprocessor.alternative_candidates(processed):
-            if time.perf_counter() >= deadline:
-                break
-            candidate = read(crop, variant)
-            if candidate is not None:
-                candidates.append(candidate)
+        def variants():
+            yield 'ocr_ready', processed.ocr_ready_image
+            yield from self.preprocessor.alternative_candidates(processed)
+
+        def responses():
+            if self.config.mode == 'accuracy' and isinstance(self.secondary, PaddleEngine):
+                names, crops = zip(*variants())
+                if time.perf_counter() < deadline:
+                    images = [cv2.cvtColor(c, cv2.COLOR_GRAY2BGR) for c in crops]
+                    yield from zip(names, self.secondary.recognize_batch(images), strict=True)
+                return
+            for name, crop in variants():
+                if time.perf_counter() >= deadline:
+                    return
+                yield name, self.secondary.recognize(cv2.cvtColor(crop, cv2.COLOR_GRAY2BGR))
+
+        candidates = []
+        for variant, response in responses():
+            read = candidate(response, variant)
+            if read is None:
+                continue
+            if (variant == 'ocr_ready' and self.config.mode != 'accuracy'
+                    and (read['confidence'] or 0) >= .95
+                    and len(read['text']) == processed.glyph_count
+                    and processed.region_excluded_crop is None
+                    and processed.combined_crop is None
+                    and self.validator.matches_serial_shape(read['text'])):
+                return read
+            candidates.append(read)
         if not candidates:
             return None
-        return max(candidates, key=lambda candidate: (
-            (candidate['confidence'] or 0)
-            + .07*sum(other['text'] == candidate['text'] for other in candidates)
-            - .05*abs(len(candidate['text'])-processed.glyph_count)
-        ))
+
+        by_text = {}
+        for read in candidates:
+            by_text.setdefault(read['text'], []).append(read)
+
+        def confidence(read):
+            return read['confidence'] or 0
+
+        def score(text):
+            reads = by_text[text]
+            variants = {r['variant'] for r in reads}
+            difference = len(text) - processed.glyph_count
+            # Reward a wider read only if both narrower crops
+            # show its opposite ends. The wider text must itself be seen by OCR.
+            joined = ('combined_bounds' in variants and difference == 1
+                      and text[1:] in by_text and text[:-1] in by_text)
+            removed_mark = ('without_region' in variants and difference == -1
+                            and any(t[:-1] == text and t[-1].isalpha() for t in by_text))
+            if joined or removed_mark:
+                difference = 0
+            # Touching letters may share a component. A narrower alternative
+            # losing one of the observed glyphs is less persuasive.
+            penalty = .025 if difference > 0 and processed.touching_possible else .055
+            return (max(map(confidence, reads))
+                    + .035 * joined
+                    + .015 * ('ocr_ready' in variants)
+                    + .025 * min(2, len(variants) - 1)
+                    + .065 * self.validator.matches_serial_shape(text)
+                    - penalty * abs(difference))
+
+        matching = by_text[max(by_text, key=score)]
+        winner = max(matching, key=confidence)
+        return {**winner, 'variant_support': len(matching), 'variants_read': len(candidates)}

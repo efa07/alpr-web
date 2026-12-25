@@ -1,5 +1,6 @@
 {
   "country": "ET",
   "formats": [],
-  "notes": "No authoritative format specification or human-verified labeled dataset was supplied. Camera text is not a verified format. Add reviewed definitions using docs/ethiopian-plate-formats.md. Unknown formats remain null."
+  "serial_shapes": ["LDDDDD", "DDDDD", "LLLDDDD", "LLLDDD"],
+  "notes": "Serial shapes are ranking hints for isolated crops only. L means Latin letter and D means digit. They cannot validate full plates, supply missing characters or enable automatic acceptance."
 }

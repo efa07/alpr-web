@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parent.parent
 @dataclass(frozen=True)
 class Config:
     mode: str = 'balanced'
+    device: str = 'cpu'
     inference_threads: int = 1
     max_queue_size: int = 20
     max_processing_time_ms: int = 1000
@@ -16,6 +17,8 @@ class Config:
     padding: float = .08
     clahe_clip: float = 2.
     primary_model: str = 'fastplate'
+    upload_engine: str = 'legacy'
+    upload_yolo_review_threshold: float = .75
     preprocessing_enabled: bool = True
     preprocessing_options: dict = field(default_factory=dict)
     secondary_enabled: bool = True
@@ -36,11 +39,18 @@ class Config:
     max_tracks: int = 32
 
     def __post_init__(self):
+        if self.device not in ('cpu', 'cuda'):
+            raise ValueError('device must be cpu or cuda')
         if not isinstance(self.preprocessing_options, dict):
             raise ValueError('preprocessing_options must be an object')
         if self.preprocessing_options:
             from .preprocessing import PreprocessingConfig
             PreprocessingConfig(**self.preprocessing_options)
+        if self.upload_engine not in ('legacy', 'ethiopian-yolo'):
+            raise ValueError('upload_engine must be legacy or ethiopian-yolo')
+        threshold = self.upload_yolo_review_threshold
+        if type(threshold) not in (float, int) or not 0 <= threshold <= 1:
+            raise ValueError('upload_yolo_review_threshold must be between 0 and 1')
         if self.mode not in ('fast', 'balanced', 'accuracy'):
             raise ValueError('mode must be fast, balanced or accuracy')
         for key, low, high in [('inference_threads',1,2),('max_queue_size',1,100),
@@ -84,5 +94,5 @@ def camera_config(base, camera_id):
     path = Path(os.getenv('ANPR_CONFIG', str(ROOT / 'anpr.json')))
     data = json.loads(path.read_text()) if path.exists() else {}
     override = data.get('cameras', {}).get(camera_id, {})
-    shared = {'enabled', 'primary_model', 'model_manifest', 'inference_threads', 'max_queue_size'}
+    shared = {'enabled', 'device', 'primary_model', 'model_manifest', 'inference_threads', 'max_queue_size'}
     return replace(base, **{key: value for key, value in override.items() if key not in shared})

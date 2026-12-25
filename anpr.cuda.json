@@ -1,0 +1,15 @@
+{
+  "device": "cuda",
+  "mode": "accuracy",
+  "upload_engine": "legacy",
+  "best_frames": 5,
+  "max_processing_time_ms": 2000,
+  "max_variants": 4,
+  "preprocessing_enabled": true,
+  "preprocessing_options": {
+    "max_alternatives": 4,
+    "target_glyph_height": 48
+  },
+  "secondary_enabled": true,
+  "cameras": {}
+}

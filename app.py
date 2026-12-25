@@ -27,6 +27,14 @@ log = logging.getLogger(__name__)
 async def lifespan(app):
     service = get_service()
     stop_rtsp = None
+    app.state.upload_reader = None
+    if getattr(service.config, 'upload_engine', 'legacy') == 'ethiopian-yolo':
+        from anpr.upload_reader import UploadPlateReader
+
+        try:
+            app.state.upload_reader = UploadPlateReader(service.config)
+        except Exception:
+            log.exception('Could not initialize the Ethiopian upload plate reader')
     service.start()
     try:
         if MODE == 'events':
@@ -150,7 +158,11 @@ def recognition_status():
 
 def recognize_image(frame, cropped=None):
     service = get_service()
-    if not service.status()['ready']:
+    use_yolo = service.config.upload_engine == 'ethiopian-yolo'
+    reader = getattr(app.state, 'upload_reader', None) if use_yolo else None
+    if use_yolo and reader is None:
+        raise HTTPException(503, 'Ethiopian upload reader unavailable. Check the server log or select the legacy upload engine.')
+    if not use_yolo and not service.status()['ready']:
         service.start()
         raise HTTPException(503, 'OCR models are warming up; retry shortly')
     if frame.shape[0] * frame.shape[1] > 24_000_000:
@@ -172,6 +184,15 @@ def recognize_image(frame, cropped=None):
     plates = []
     details = []
     for crop, complete in crops:
+        if reader is not None:
+            try:
+                plate = reader.read(crop)
+            except Exception as exc:
+                log.exception('Ethiopian upload plate inference failed')
+                raise HTTPException(503, 'Ethiopian upload recognition failed') from exc
+            plates.append(plate)
+            details.append(plate['recognition'])
+            continue
         try:
             future = service.submit(crop, complete=complete)
             result = future.result(timeout=service.config.queue_max_age_seconds + service.config.max_processing_time_ms / 1000 + 1)

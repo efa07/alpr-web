@@ -50,6 +50,23 @@ class FrameSelector:
         return self.tracks.pop((camera_id,track_id),[])[:self.config.best_frames]
 
 
+def character_majority(registration, threshold):
+    """Return an observed serial with a strict majority at every position."""
+    texts = [r.registration_crop_read['text'] for _, r in registration
+             if (r.registration_crop_read.get('confidence') or 0) >= threshold
+             and (r.preprocessing.get('segmentation_confidence') or 0) >= .80]
+    if len(texts) < 3 or len({len(text) for text in texts}) != 1:
+        return None
+    letters = []
+    for column in zip(*texts):
+        char, count = Counter(column).most_common(1)[0]
+        if count <= len(texts) / 2:
+            return None
+        letters.append(char)
+    text = ''.join(letters)
+    return text if text in texts else None
+
+
 class MultiFrameConsensus:
     def __init__(self,pipeline): self.pipeline=pipeline
     def recognize(self,frames):
@@ -74,8 +91,10 @@ class MultiFrameConsensus:
         registration = [(frame_id, r) for frame_id, r in results if r.registration_crop_read and r.preprocessing]
         votes = Counter(r.registration_crop_read['text'] for _, r in registration)
         if votes:
+            majority = character_majority(registration, self.pipeline.config.review_threshold)
             strongest_frame, strongest = max(registration, key=lambda item: (
                 votes[item[1].registration_crop_read['text']],
+                item[1].registration_crop_read['text'] == majority,
                 *registration_quality(item[1]),
             ))
             text = strongest.registration_crop_read['text']
@@ -95,7 +114,11 @@ class MultiFrameConsensus:
                 and (r.preprocessing.get('segmentation_confidence') or 0) >= .80
                 for r in agreeing
             )
-            agreed = support > len(registration) / 2 and strong_votes <= {text}
+            # A repeated complete read can win a split vote only when all
+            # usable frames align and each character has independent support.
+            split_vote = (text == majority and usable_support >= 2
+                          and support > max((n for other, n in votes.items() if other != text), default=0))
+            agreed = (support > len(registration) / 2 or split_vote) and strong_votes <= {text}
             sole_clear_read = (
                 len(registration) == 1
                 and len(results) == len(frames)
@@ -104,6 +127,8 @@ class MultiFrameConsensus:
             )
             fused.registration_crop_read = {
                 **strongest.registration_crop_read,
+                'supporting_frames': support,
+                'character_agreement': text == majority,
                 'frame_agreement': agreed and (len(frames) == 1 or usable_support >= 2 or sole_clear_read),
                 'early_agreement': len(results) == len(frames) and len(strong_reads) >= 2
                 and all(read['text'] == text for read in strong_reads),

@@ -1,5 +1,5 @@
 """Classical plate preprocessing with optional in-memory debug overlays."""
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from time import perf_counter
 
 import cv2
@@ -67,6 +67,8 @@ class PreprocessingResult:
     glyph_height: float = 0.
     touching_possible: bool = False
     alternative_crop: np.ndarray | None = field(default=None, repr=False)
+    region_excluded_crop: np.ndarray | None = field(default=None, repr=False)
+    combined_crop: np.ndarray | None = field(default=None, repr=False)
 
     def metadata(self):
         keys = ('detected_layout', 'plate_corners', 'rotation_angle', 'plate_detection_confidence',
@@ -92,6 +94,22 @@ def _crop(gray, row):
         crop = cv2.warpAffine(crop, matrix, (out_w, out_h), flags=cv2.INTER_CUBIC,
                               borderMode=cv2.BORDER_CONSTANT, borderValue=int(np.percentile(crop, 80)))
     return crop, height
+
+
+def _without_region(gray, row, components, height):
+    """Try a second boundary when a stacked marking overlaps the serial or a border."""
+    x0, y0, x1, y1 = row.bounds
+    marks = [c for c in components if c not in row.components
+             and .30*height <= c.h <= .70*height and .15*height <= c.w <= .60*height
+             and c.x >= .73*gray.shape[1] and c.x < x1 - .25*height
+             and y0 <= c.y + c.h/2 <= y1]
+    if not marks:
+        return None
+    # Preserve the last full-height glyph. Never apply a fixed percentage trim.
+    cut = max(c.x for c in marks)
+    if sum(c.center < cut for c in row.components) < 3:
+        return None
+    return _crop(gray, replace(row, bounds=(x0, y0, cut, y1)))[0]
 
 
 class PlatePreprocessor:
@@ -141,10 +159,23 @@ class PlatePreprocessor:
             result.rotation_angle = row.skew if 1.4 <= abs(row.skew) <= 15 else 0.
             result.segmentation_confidence = row.score
             result.detected_layout = layout_name(row, components, gray.shape[0])
+            if result.detected_layout == 'long_horizontal':
+                result.region_excluded_crop = _without_region(gray, row, components, result.glyph_height)
             result.glyph_count = len(row.components)
             result.touching_possible = any(c.w > .9*result.glyph_height for c in row.components)
             if len(rows)>1:
                 result.alternative_crop = _crop(gray, rows[1])[0]
+                # Two masks may each miss a different end of the same row.
+                left, right = sorted(rows[:2], key=lambda r: r.bounds[0])
+                x0, y0, x1, y1 = left.bounds
+                a, b, c, d = right.bounds
+                h = result.glyph_height
+                if (result.detected_layout == 'long_horizontal'
+                        and len(left.components) == len(right.components)
+                        and .30*h < a-x0 < 1.25*h and .30*h < c-x1 < 1.25*h
+                        and max(abs(y0-b), abs(y1-d)) < .20*h):
+                    combined = replace(row, bounds=(x0, min(y0,b), c, max(y1,d)))
+                    result.combined_crop = _crop(gray, combined)[0]
                 result.warnings.append('More than one plausible serial crop')
             result.ocr_ready_image = self._enhance(result)
             result.fallback_used = 'none' if result.rectified_plate is not None else 'serial_without_boundary'
@@ -203,6 +234,19 @@ class PlatePreprocessor:
         if result.serial_crop is None:
             return
         options = []
+        if result.region_excluded_crop is not None:
+            options.append(('without_region', lambda: result.region_excluded_crop))
+        if result.combined_crop is not None:
+            options.append(('combined_bounds', lambda: result.combined_crop))
+        if result.detected_layout == 'compact_two_row':
+            # Edge letters on the lower row can touch the frame. Pad with background
+            # instead of borrowing pixels from the category row.
+            def padded():
+                image = result.ocr_ready_image
+                margin = max(2, round(.30 * image.shape[0]))
+                return cv2.copyMakeBorder(image, 0, 0, margin, margin, cv2.BORDER_CONSTANT,
+                                          value=int(np.percentile(image, 80)))
+            options.append(('padded_serial', padded))
         if result.alternative_crop is not None:
             options.append(('alternate_bounds', lambda: result.alternative_crop))
         if result.ocr_ready_image is not result.serial_crop:

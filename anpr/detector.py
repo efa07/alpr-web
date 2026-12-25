@@ -5,11 +5,15 @@ from .recognition.model_manager import ModelManager
 
 def local_detector():
     import onnxruntime as ort
+    from .recognition.engines import check_session, onnx_providers
     from open_image_models.detection.factory import create_detector
     config=load_config(); entry=ModelManager(config).entry('detector')
     options=ort.SessionOptions(); options.intra_op_num_threads=1; options.inter_op_num_threads=1
-    return create_detector(config.path(entry['model']),backend='yolo_v9',class_labels=['license_plate'],
-                           conf_thresh=.4,providers=['CPUExecutionProvider'],sess_options=options)
+    providers = onnx_providers(config.device)
+    detector = create_detector(config.path(entry['model']),backend='yolo_v9',class_labels=['license_plate'],
+                               conf_thresh=.4,providers=providers,sess_options=options)
+    check_session(detector.model, providers)
+    return detector
 
 
 _detector = None
@@ -17,7 +21,7 @@ _detector_lock = threading.Lock()
 
 
 def detect_plates(image):
-    """Share one CPU detector across uploaded scenes and gate snapshots."""
+    """Share one detector across uploaded scenes and gate snapshots."""
     global _detector
     with _detector_lock:
         if _detector is None:
